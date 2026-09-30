@@ -1,0 +1,12 @@
+{
+  "seconds": 81.75487278599758,
+  "converged": false,
+  "iterations": 200,
+  "charge_min": 0.9999999999999982,
+  "charge_max": 1.0000000000000009,
+  "spin_min": -0.3218383411082544,
+  "spin_max": 0.3218383411082537,
+  "total_spin": 8.326672684688674e-16,
+  "energy_per_cell": -330.597366067743,
+  "centered_PH_error": 4.618527782440651e-14
+}

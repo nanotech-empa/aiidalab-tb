@@ -1,0 +1,15 @@
+{
+  "geometry_sha256": "d6ad3dd5181fe696c42df6dc6175a5bf956bc1625b8722ff92c088fff261a9d6",
+  "t1_eV": -2.7,
+  "U_eV": 3.24,
+  "bond_tolerance_angstrom": 0.1,
+  "n_k_SCf": 37,
+  "offset_eV": 1.62,
+  "app_vs_independent_eigenvalue_max_error_eV": 4.440892098500626e-14,
+  "app_vs_independent_density_max_error": 1.1102230246251565e-15,
+  "200_to_converged_max_band_change_eV": 2.7614698872024945e-06,
+  "random_to_staggered_max_band_change_eV": 0.039987928451314714,
+  "random_to_staggered_density_error_up": 0.08218884702175777,
+  "random_to_staggered_density_error_swapped": 0.3216650404677588,
+  "converged_band_gap_eV": 0.08084574525002397
+}

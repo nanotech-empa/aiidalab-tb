@@ -1,0 +1,966 @@
+from __future__ import annotations
+
+import hashlib
+from html import escape
+from typing import Optional
+
+import ipywidgets as ipw
+import matplotlib.pyplot as plt
+import numpy as np
+import traitlets as tl
+from IPython.display import Markdown, clear_output, display
+
+from .model import (
+    NanoGrapheneTB,
+    build_reduced_path,
+    parse_hoppings,
+    parse_k_path_1d,
+    parse_optional_float,
+    project_positions_to_2d,
+    solve_hubbard_mean_field_periodic,
+    summarize_geometry,
+    validate_scf_tolerance,
+)
+from .neighbors import SHELL_COLORS, neighbor_summary, plot_neighbors
+from .wannier_widgets import WannierPanel
+from .visualization import cumulative_weight_mask, weight_percent
+
+
+class CompactFloatInput(ipw.HBox):
+    """Show four decimals without rounding the numerical sampling value."""
+
+    value = tl.Float()
+    disabled = tl.Bool(False)
+
+    def __init__(self, value, description, tooltip, layout):
+        self._updating_text = False
+        super().__init__(value=value, layout=layout)
+        self.text = ipw.Text(
+            value=f"{value:.4f}", description=description, tooltip=tooltip,
+            continuous_update=False, style={"description_width": "initial"},
+            layout=ipw.Layout(width="100%"),
+        )
+        self.children = (self.text,)
+        self.text.observe(self._on_text_change, names="value")
+        self.observe(self._format_value, names="value")
+        self.observe(self._set_disabled, names="disabled")
+
+    def _format_value(self, *_):
+        self._updating_text = True
+        try:
+            self.text.value = f"{self.value:.4f}"
+        finally:
+            self._updating_text = False
+
+    def _on_text_change(self, change):
+        if self._updating_text:
+            return
+        try:
+            self.value = float(change["new"])
+        except ValueError:
+            self.value = float("nan")
+        self._format_value()
+
+    def _set_disabled(self, change):
+        self.text.disabled = change["new"]
+
+
+def make_structure_selector():
+    import aiidalab_widgets_base as awb
+    import aiidalab_widgets_empa as awe
+
+    return awb.StructureManagerWidget(
+        importers=[
+            awb.StructureUploadWidget(title="Import from computer"),
+            awb.StructureBrowserWidget(title="AiiDA database"),
+            awe.CdxmlUploadWidget(title="CDXML"),
+        ],
+        editors=[
+            awb.BasicStructureEditor(title="Edit structure"),
+            awb.BasicCellEditor(title="Edit cell"),
+        ],
+        storable=True,
+        node_class="StructureData",
+    )
+
+
+class TightBindingApp(ipw.VBox):
+    def __init__(self):
+        self.structure_selector = make_structure_selector()
+        self._syncing_pbc = False
+        self._syncing_k_sampling = False
+        self._sampling_error = None
+        self.pbc_checkboxes = tuple(
+            ipw.Checkbox(
+                value=False,
+                description=axis,
+                disabled=True,
+                indent=False,
+                tooltip=f"Periodic along cell vector {axis} (PBC[{index}])",
+                layout=ipw.Layout(width="65px"),
+            )
+            for index, axis in enumerate("abc")
+        )
+        for checkbox in self.pbc_checkboxes:
+            checkbox.observe(self._on_pbc_change, names="value")
+
+        self.t_text = ipw.Text(
+            value="-2.7",
+            description="t shells",
+            placeholder="-2.7, -0.2, -0.1",
+            layout=ipw.Layout(width="360px"),
+        )
+        self.u_text = ipw.Text(
+            value="",
+            description="U",
+            placeholder="empty for standard TB",
+            layout=ipw.Layout(width="220px"),
+        )
+        self.scf_tol = ipw.FloatText(
+            value=1e-5,
+            description="SCF Δn",
+            tooltip="Converged when the maximum change in any site's spin occupation after mixing is below this threshold.",
+            layout=ipw.Layout(width="200px"),
+        )
+        self.scf_max_iter = ipw.BoundedIntText(
+            value=200,
+            min=1,
+            max=100000,
+            description="SCF max steps",
+            tooltip="Maximum Hubbard self-consistency iterations. Increase this if the SCF threshold is not reached.",
+            style={"description_width": "initial"},
+            layout=ipw.Layout(width="240px"),
+        )
+        self.hubbard_info = ipw.HTML()
+        self.k_path = ipw.Text(
+            value="G X G",
+            description="k path",
+            layout=ipw.Layout(width="220px"),
+        )
+        self.n_kpts = ipw.BoundedIntText(
+            value=41,
+            min=2,
+            max=5000,
+            step=1,
+            description="n kpts",
+            layout=ipw.Layout(width="160px"),
+        )
+        self.k_spacing = CompactFloatInput(
+            value=0.01,
+            description="Δk (Å⁻¹)",
+            tooltip="Mean k-point spacing; smaller values give more points. Displayed to four decimals; full precision retained.",
+            layout=ipw.Layout(width="150px"),
+        )
+        self.sampling_info = ipw.HTML()
+        self.band_index = ipw.IntText(
+            value=0,
+            description="band",
+            layout=ipw.Layout(width="150px"),
+        )
+        self.k_index = ipw.BoundedIntText(
+            value=0,
+            min=0,
+            max=0,
+            step=1,
+            description="k index",
+            layout=ipw.Layout(width="170px"),
+        )
+        self.shell_tol = ipw.FloatText(
+            value=0.12,
+            description="shell tol",
+            layout=ipw.Layout(width="170px"),
+        )
+        self.dist_tol = ipw.FloatText(
+            value=0.1,
+            description="dist tol",
+            layout=ipw.Layout(width="170px"),
+        )
+        self.signed = ipw.Checkbox(
+            value=False,
+            description="signed orbital at Γ / 0D",
+        )
+
+        self._real_space_plot = None
+        weight_style = {"description_width": "initial"}
+        self.orbital_weight = ipw.BoundedFloatText(
+            value=75, min=1, max=100, step=1, description="Orbital weight (%)",
+            tooltip="Largest atomic |c|² contributions, cumulatively; affects visualization only.",
+            style=weight_style, layout=ipw.Layout(width="245px"),
+        )
+        self.spin_weight = ipw.BoundedFloatText(
+            value=75, min=1, max=100, step=1, description="Spin weight (%)",
+            tooltip="Largest |n_up − n_down| contributions, cumulatively; signed spin colors are preserved.",
+            style=weight_style, layout=ipw.Layout(width="245px"),
+        )
+        self.energy_min = ipw.FloatText(
+            value=-4.0,
+            description="E min (eV)",
+            layout=ipw.Layout(width="180px"),
+        )
+        self.energy_max = ipw.FloatText(
+            value=4.0,
+            description="E max (eV)",
+            layout=ipw.Layout(width="180px"),
+        )
+        self.energy_reference = ipw.Dropdown(
+            options=[("E − U/2 (neutral Hubbard)", "neutral"), ("Raw energy", "raw")],
+            value="neutral",
+            description="Energy zero",
+            tooltip="Display reference only. U/2 is subtracted when U is entered; this is not a computed Fermi level for general hoppings.",
+            style={"description_width": "initial"},
+            layout=ipw.Layout(width="330px"),
+        )
+        self.band_spin = ipw.Dropdown(
+            options=[("Both", "both"), ("Up", "up"), ("Down", "down")],
+            value="both", description="Plot spin", disabled=True,
+            layout=ipw.Layout(width="190px"),
+        )
+        self.plot_width = ipw.FloatText(
+            value=2.0,
+            description="Width (in)",
+            layout=ipw.Layout(width="180px"),
+        )
+        self.plot_height = ipw.FloatText(
+            value=6.0,
+            description="Height (in)",
+            layout=ipw.Layout(width="180px"),
+        )
+
+        self.btn_bands = ipw.Button(description="Plot bands / levels")
+        self.btn_spin = ipw.Button(description="Plot spin density")
+        self.btn_orbital = ipw.Button(description="Plot orbital")
+        self.btn_neighbors = ipw.Button(description="Plot neighbors")
+        self.btn_neighbors.on_click(self._on_plot_neighbors)
+        self.btn_bands.on_click(self._on_plot_bands)
+        self.btn_spin.on_click(self._on_plot_spin)
+        self.btn_orbital.on_click(self._on_plot_orbital)
+        self.u_text.observe(self._update_spin_button, names="value")
+
+        self.info_out = ipw.Output()
+        self.plot_out = ipw.Output()
+        self.neighbor_out = ipw.Output()
+        self._neighbor_tb = None
+        self.neighbor_shell_checkboxes = {}
+        self._neighbor_shell_label = ipw.Label("Show neighbor shells:")
+        self.neighbor_shell_controls = ipw.HBox(layout=ipw.Layout(flex_flow="row wrap"))
+        self._state = {
+            "signature": None,
+            "tb": None,
+            "model": None,
+            "mf": None,
+            "last_k_vec": None,
+            "last_k_dist": None,
+            "last_k_node": None,
+            "last_k_labels": None,
+        }
+
+        self.wannier_panel = WannierPanel(self._wannier_inputs)
+        self.wannier_section = ipw.Accordion(children=[self.wannier_panel], selected_index=None)
+        self.wannier_section.set_title(0, "Wannier post-processing — plot bands first")
+        super().__init__(
+            children=[
+                ipw.HTML("<h2>PythTB nanographene tight-binding</h2>"),
+                self.structure_selector,
+                ipw.HBox([ipw.Label("Model periodicity:"), *self.pbc_checkboxes]),
+                ipw.HTML(
+                    "<small>Checked = periodic along that cell vector. "
+                    "Defaults to the input geometry.</small>"
+                ),
+                self.info_out,
+                ipw.HBox(
+                    [self.t_text, self.u_text, self.k_path, self.n_kpts, self.k_spacing],
+                    layout=ipw.Layout(flex_flow="row wrap"),
+                ),
+                self.sampling_info,
+                ipw.HBox([self.shell_tol, self.dist_tol, self.band_index, self.k_index]),
+                ipw.HBox([self.scf_tol, self.scf_max_iter], layout=ipw.Layout(flex_flow="row wrap")),
+                self.hubbard_info,
+                ipw.HBox(
+                    [
+                        ipw.Label("Band / level plot:"),
+                        self.energy_min,
+                        self.energy_max,
+                        self.energy_reference,
+                        self.band_spin,
+                        self.plot_width,
+                        self.plot_height,
+                    ],
+                    layout=ipw.Layout(flex_flow="row wrap"),
+                ),
+                ipw.HBox([self.orbital_weight, self.spin_weight], layout=ipw.Layout(flex_flow="row wrap")),
+                ipw.HTML("<small>Real-space plots: cumulative |c|² for orbitals; cumulative |n↑ − n↓| for spin density. "
+                         "Grey atoms show the structure; tied weights are kept together. Display only.</small>"),
+                ipw.HBox(
+                    [self.signed, self.btn_bands, self.btn_spin, self.btn_orbital, self.btn_neighbors],
+                    layout=ipw.Layout(flex_flow="row wrap"),
+                ),
+                self.plot_out,
+                self.wannier_section,
+                self.neighbor_shell_controls,
+                self.neighbor_out,
+            ],
+            layout=ipw.Layout(width="100%", overflow="visible"),
+        )
+        self.structure_selector.observe(self._on_structure_change, names="structure")
+        for control in (self.k_spacing, self.n_kpts, self.k_path):
+            control.observe(self._on_k_sampling_change, names="value")
+        for control in (self.t_text, self.shell_tol, self.dist_tol):
+            control.observe(self._on_connectivity_change, names="value")
+        for control in (self.scf_tol, self.scf_max_iter):
+            control.observe(self._on_scf_settings_change, names="value")
+        for control in (self.orbital_weight, self.spin_weight):
+            control.observe(self._on_real_space_weight_change, names="value")
+        self.u_text.observe(self._invalidate_wannier, names="value")
+        self.energy_reference.observe(self._invalidate_wannier, names="value")
+        self._sync_neighbor_shell_controls()
+        self._on_structure_change({"new": self.structure_selector.structure})
+
+    def _current_atoms(self):
+        """Apply model PBC to a copy, preserving the imported structure."""
+        atoms = self.structure_selector.structure
+        if atoms is None:
+            return None
+        atoms = atoms.copy()
+        atoms.set_pbc([checkbox.value for checkbox in self.pbc_checkboxes])
+        return atoms
+
+    def _current_u(self) -> Optional[float]:
+        return parse_optional_float(self.u_text.value)
+
+    def _update_spin_button(self, *_):
+        atoms = self._current_atoms()
+        dim = len(periodic_dirs(atoms)) if atoms is not None else 0
+        hubbard = self._current_u() is not None
+        self.btn_spin.disabled = not hubbard or dim > 1
+        self.scf_tol.disabled = not hubbard or dim > 1
+        self.scf_max_iter.disabled = not hubbard or dim > 1
+        self.band_spin.disabled = not hubbard
+        self.hubbard_info.value = (
+            "<small>Half filling (one electron per C); "
+            + ("equal total ↑/↓ populations; " if dim == 1 else "lowest-energy occupations; ")
+            + f"random initial moments (seed 123); mixing 0.3; maximum {self.scf_max_iter.value} iterations. "
+            "Δn is the maximum occupation change after mixing. Use Plot spin to select up, down or both.</small>"
+            if hubbard else ""
+        )
+
+    def _apply_dimensionality_state(self, atoms):
+        dim = len(periodic_dirs(atoms)) if atoms is not None else 0
+        finite = dim == 0
+        one_dimensional = dim == 1
+
+        self.k_path.disabled = finite or not one_dimensional
+        self.n_kpts.disabled = finite or not one_dimensional
+        self.k_spacing.disabled = finite or not one_dimensional
+        self.k_index.disabled = finite or not one_dimensional
+        if finite:
+            self.k_index.max = 0
+            self.k_index.value = 0
+            self.btn_bands.description = "Plot levels"
+        elif one_dimensional:
+            self.btn_bands.description = "Plot bands"
+        else:
+            self.btn_bands.description = f"{dim}D path unavailable"
+
+        self.btn_neighbors.disabled = atoms is None
+        for checkbox in self.neighbor_shell_checkboxes.values():
+            checkbox.disabled = atoms is None
+        self.btn_bands.disabled = dim > 1
+        self.btn_orbital.disabled = dim > 1
+        self._update_spin_button()
+
+    def _on_structure_change(self, change):
+        atoms = change["new"]
+        self._syncing_pbc = True
+        try:
+            for index, checkbox in enumerate(self.pbc_checkboxes):
+                checkbox.value = bool(atoms.pbc[index]) if atoms is not None else False
+                checkbox.disabled = atoms is None
+        finally:
+            self._syncing_pbc = False
+        self._refresh_geometry()
+
+    def _on_pbc_change(self, _):
+        if not self._syncing_pbc:
+            self._refresh_geometry()
+
+    def _refresh_geometry(self):
+        self._neighbor_tb = None
+        self.neighbor_out.clear_output()
+        atoms = self._current_atoms()
+        self._sync_k_sampling(source="spacing")
+        self._reset_solution(clear_plot=True)
+        self._reset_run_controls()
+        self._apply_dimensionality_state(atoms)
+        self._state["structure_digest"] = (
+            structure_digest(atoms) if atoms is not None else None
+        )
+        with self.info_out:
+            clear_output()
+            if atoms is not None:
+                display(Markdown(summarize_geometry(atoms)))
+
+    def _on_scf_settings_change(self, _):
+        self._reset_solution(clear_plot=True)
+        self._reset_run_controls()
+        self._update_spin_button()
+
+    def _on_connectivity_change(self, _):
+        self._neighbor_tb = None
+        self.neighbor_out.clear_output()
+        self._sync_neighbor_shell_controls()
+        self._reset_solution(clear_plot=True)
+        self._reset_run_controls()
+
+    def _on_k_sampling_change(self, change):
+        if self._syncing_k_sampling:
+            return
+        source = "count" if change["owner"] is self.n_kpts else "spacing"
+        self._sync_k_sampling(source)
+        self._reset_solution(clear_plot=True)
+        self._reset_run_controls()
+
+    def _sync_k_sampling(self, source):
+        """Link mean reciprocal spacing and the endpoint-inclusive path count."""
+        atoms = self._current_atoms()
+        self._sampling_error = None
+        self.sampling_info.value = ""
+        if atoms is None or len(periodic_dirs(atoms)) != 1:
+            return
+
+        self._syncing_k_sampling = True
+        try:
+            axis = periodic_dirs(atoms)[0]
+            length = float(np.linalg.norm(atoms.cell[axis]))
+            if not np.isfinite(length) or length <= 0:
+                raise ValueError("The periodic cell vector must have a positive length.")
+            _, nodes = parse_k_path_1d(self.k_path.value)
+            bz_length = 2.0 * np.pi / length
+            path_length = bz_length * float(np.sum(np.linalg.norm(np.diff(nodes, axis=0), axis=1)))
+            if not np.isfinite(path_length) or path_length <= 0:
+                raise ValueError("Choose a k-path with nonzero length, e.g. G X G.")
+            if len(nodes) > self.n_kpts.max:
+                raise ValueError("The k-path has more nodes than the point-count limit.")
+            self.n_kpts.min = len(nodes)
+            if source == "count":
+                self.k_spacing.value = path_length / (self.n_kpts.value - 1)
+            else:
+                spacing = float(self.k_spacing.value)
+                if not np.isfinite(spacing) or spacing <= 0:
+                    raise ValueError("k spacing must be a positive, finite number.")
+                requested = path_length / spacing
+                if not np.isfinite(requested):
+                    raise ValueError("The requested k-point count is too large.")
+                count = int(np.floor(requested + 0.5)) + 1
+                self.n_kpts.value = max(self.n_kpts.min, min(self.n_kpts.max, count))
+            self.sampling_info.value = (
+                "<small>Δk is the mean reciprocal-space spacing; endpoints included. "
+                f"BZ length: {bz_length:.5g} Å⁻¹; path: {path_length:.5g} Å⁻¹; "
+                f"mean spacing: {path_length / (self.n_kpts.value - 1):.5g} Å⁻¹. "
+                f"Count is rounded and limited to {self.n_kpts.min}–{self.n_kpts.max} "
+                "to include every path node. Also used for Hubbard sampling.</small>"
+            )
+        except ValueError as exc:
+            self._sampling_error = str(exc)
+            self.sampling_info.value = f"<span style='color:#b22222'>{escape(str(exc))}</span>"
+        finally:
+            self._syncing_k_sampling = False
+
+    def _reset_solution(self, clear_plot=False):
+        self._real_space_plot = None
+        self.wannier_panel.invalidate()
+        self.wannier_panel.set_available(False)
+        self.wannier_section.set_title(0, "Wannier post-processing — plot bands first")
+        self._state.update(
+            {
+                "signature": None,
+                "tb": None,
+                "model": None,
+                "mf": None,
+                "last_k_vec": None,
+                "last_k_dist": None,
+                "last_k_node": None,
+                "last_k_labels": None,
+            }
+        )
+        self.k_index.max = 0
+        self.k_index.value = 0
+        if clear_plot:
+            with self.plot_out:
+                clear_output()
+
+    def _reset_run_controls(self):
+        self.band_index.value = 0
+        self.k_index.max = 0
+        self.k_index.value = 0
+
+    def _make_signature(self):
+        atoms = self._current_atoms()
+        if atoms is None:
+            return None
+        return (
+            self._state.get("structure_digest"),
+            tuple(np.array(atoms.pbc, dtype=bool).tolist()),
+            tuple(parse_hoppings(self.t_text.value)),
+            self._current_u(),
+            float(self.scf_tol.value) if self._current_u() is not None else None,
+            int(self.scf_max_iter.value) if self._current_u() is not None else None,
+            self.k_path.value,
+            int(self.n_kpts.value),
+            float(self.shell_tol.value),
+            float(self.dist_tol.value),
+        )
+
+    def _build_tb(self):
+        """Build the same connectivity for the solver and neighbor diagnostic."""
+        atoms = self._current_atoms()
+        if atoms is None:
+            raise ValueError("Upload or select a structure first.")
+        tb = NanoGrapheneTB(
+            atoms,
+            periodic_dirs=periodic_dirs(atoms),
+            shell_tol=float(self.shell_tol.value),
+            distance_tol=float(self.dist_tol.value),
+        )
+        tb.set_hoppings(parse_hoppings(self.t_text.value))
+        return tb
+
+    def _sync_neighbor_shell_controls(self):
+        try:
+            count = len(parse_hoppings(self.t_text.value))
+        except ValueError:
+            self.neighbor_shell_controls.layout.display = "none"
+            return
+        for shell in list(self.neighbor_shell_checkboxes):
+            if shell > count:
+                checkbox = self.neighbor_shell_checkboxes.pop(shell)
+                checkbox.unobserve(self._on_neighbor_shell_change, names="value")
+                checkbox.close()
+                checkbox.layout.close()
+                checkbox.style.close()
+        for shell in range(1, count + 1):
+            if shell not in self.neighbor_shell_checkboxes:
+                ordinal = {1: "1st", 2: "2nd", 3: "3rd"}.get(shell, f"{shell}th")
+                color = SHELL_COLORS[(shell - 1) % len(SHELL_COLORS)].split(":")[-1]
+                checkbox = ipw.Checkbox(
+                    value=True, description=f"{ordinal} ({color})", indent=False,
+                    disabled=self.structure_selector.structure is None,
+                    tooltip="Show this shell in the neighbor plot",
+                    layout=ipw.Layout(width="135px"),
+                )
+                checkbox.observe(self._on_neighbor_shell_change, names="value")
+                self.neighbor_shell_checkboxes[shell] = checkbox
+        self.neighbor_shell_controls.children = (
+            self._neighbor_shell_label, *self.neighbor_shell_checkboxes.values()
+        )
+        self.neighbor_shell_controls.layout.display = ""
+
+    def _on_neighbor_shell_change(self, _):
+        if self._neighbor_tb is not None:
+            self._draw_neighbors()
+
+    def _on_plot_neighbors(self, _):
+        try:
+            self._neighbor_tb = self._build_tb()
+        except Exception as exc:
+            self._neighbor_tb = None
+            with self.neighbor_out:
+                clear_output()
+                print(f"Could not plot neighbors: {exc}")
+            return
+        self._draw_neighbors()
+
+    def _draw_neighbors(self):
+        selected = [shell for shell, checkbox in self.neighbor_shell_checkboxes.items() if checkbox.value]
+        with self.neighbor_out:
+            clear_output(wait=True)
+            try:
+                fig = plot_neighbors(self._neighbor_tb, shells=selected)
+                try:
+                    plt.show()
+                finally:
+                    plt.close(fig)
+                display(Markdown(neighbor_summary(self._neighbor_tb)))
+            except Exception as exc:
+                print(f"Could not plot neighbors: {exc}")
+
+    def _ensure_solution(self):
+        atoms = self._current_atoms()
+        if atoms is None:
+            raise ValueError("Upload or select a structure first.")
+        if len(periodic_dirs(atoms)) == 1 and self._sampling_error:
+            raise ValueError(self._sampling_error)
+
+        if self._current_u() is not None:
+            validate_scf_tolerance(self.scf_tol.value)
+        signature = self._make_signature()
+        if signature == self._state["signature"] and self._state["tb"] is not None:
+            return self._state["tb"], self._state["model"], self._state["mf"]
+
+        tb = self._build_tb()
+
+        U = self._current_u()
+        if U is None:
+            model = tb.build_model(spinful=False)
+            mf = None
+        else:
+            if tb.periodic:
+                mf = solve_hubbard_mean_field_periodic(
+                    tb,
+                    U=U,
+                    nk1=int(self.n_kpts.value),
+                    filling="half",
+                    tol=float(self.scf_tol.value),
+                    max_iter=int(self.scf_max_iter.value),
+                )
+            else:
+                mf = tb.solve_hubbard_mean_field(
+                    U=U, filling="half", tol=float(self.scf_tol.value),
+                    max_iter=int(self.scf_max_iter.value),
+                )
+            model = tb.build_model(spinful=True, n_up=mf.n_up, n_dn=mf.n_dn, U=U)
+
+        self._state.update({"signature": signature, "tb": tb, "model": model, "mf": mf})
+        return tb, model, mf
+
+    def _band_plot_settings(self):
+        energy_limits = (self.energy_min.value, self.energy_max.value)
+        figsize = (self.plot_width.value, self.plot_height.value)
+        if not np.all(np.isfinite((*energy_limits, *figsize))):
+            raise ValueError("Plot limits and dimensions must be finite numbers.")
+        if energy_limits[0] >= energy_limits[1]:
+            raise ValueError("Energy minimum must be below the energy maximum.")
+        if min(figsize) <= 0:
+            raise ValueError("Plot width and height must be positive.")
+        return energy_limits, figsize
+
+    def _invalidate_wannier(self, *_):
+        self.wannier_panel.invalidate()
+        self._update_wannier_availability()
+
+    def _update_wannier_availability(self):
+        try:
+            ready = (self._state["model"] is not None
+                     and self._state["signature"] == self._make_signature()
+                     and self._state["last_k_vec"] is not None
+                     and len(self._state["tb"].periodic_dirs) == 1)
+        except (ValueError, TypeError):
+            ready = False
+        self.wannier_panel.set_available(ready)
+        self.wannier_section.set_title(0, "Wannier post-processing" if ready
+                                      else "Wannier post-processing — plot bands first")
+
+    def _wannier_inputs(self):
+        self._update_wannier_availability()
+        if not self.wannier_panel.available:
+            raise ValueError("Plot bands for the current model settings before Wannierization.")
+        offset, label = self._display_energy_reference()
+        return (self._state["tb"], self._state["model"], self._state["mf"],
+                self._current_u(), offset, label)
+
+    def _display_energy_reference(self):
+        U = self._current_u()
+        if self.energy_reference.value == "neutral" and U is not None:
+            return 0.5 * U, "E − U/2 (eV)"
+        return 0.0, "Energy (eV; raw)"
+
+    def _print_energy_reference(self):
+        offset, label = self._display_energy_reference()
+        if self.energy_reference.value == "neutral" and self._current_u() is not None:
+            print(f"Displayed energy: E − U/2; subtracting {offset:g} eV. This is the neutral Hubbard reference.")
+        else:
+            print("Displayed energy: raw Hamiltonian eigenvalues; no offset subtracted.")
+        return offset, label
+
+    def _band_channels(self, model, k_vec, offset):
+        if not model.spinful:
+            energies = np.asarray(model.solve_ham(**({"k_pts": k_vec} if k_vec is not None else {})))
+            return [("TB", energies - offset, "black", "-")]
+        up, down = spin_resolved_bands(model, k_vec)
+        channels = []
+        if self.band_spin.value in {"both", "up"}:
+            channels.append(("Spin up", up - offset, "tab:red", "-"))
+        if self.band_spin.value in {"both", "down"}:
+            channels.append(("Spin down", down - offset, "tab:blue", "--"))
+        return channels
+
+    def _on_plot_bands(self, _):
+        self._real_space_plot = None
+        with self.plot_out:
+            clear_output()
+            try:
+                energy_limits, figsize = self._band_plot_settings()
+                tb, model, mf = self._ensure_solution()
+                self._print_mf_summary(mf)
+                offset, energy_label = self._print_energy_reference()
+                dim_k = len(tb.periodic_dirs)
+
+                if dim_k == 0:
+                    channels = self._band_channels(model, None, offset)
+                    plt.figure(figsize=figsize)
+                    for name, levels, color, style in channels:
+                        evals = np.ravel(levels)
+                        plt.scatter(np.zeros_like(evals), evals, c=color, s=36)
+                        for index, energy in enumerate(evals):
+                            plt.plot([-0.12, 0.12], [energy, energy], color=color, ls=style,
+                                     lw=1, label=name if index == 0 else None)
+                    if model.spinful:
+                        plt.legend(fontsize=8)
+                    plt.xlim(-0.3, 0.3)
+                    plt.xticks([])
+                    plt.ylabel(energy_label)
+                    plt.ylim(*energy_limits)
+                    plt.title("Energy levels")
+                    plt.tight_layout()
+                    plt.show()
+                    return
+
+                k_vec, k_dist, k_node, labels = build_reduced_path(
+                    tb,
+                    n_kpath=int(self.n_kpts.value),
+                    path_text=self.k_path.value,
+                )
+                channels = self._band_channels(model, k_vec, offset)
+                self._state.update(
+                    {
+                        "last_k_vec": k_vec,
+                        "last_k_dist": k_dist,
+                        "last_k_node": k_node,
+                        "last_k_labels": labels,
+                    }
+                )
+                self._update_wannier_availability()
+                self.k_index.max = max(0, len(k_vec) - 1)
+                self.k_index.value = min(self.k_index.value, self.k_index.max)
+
+                plt.figure(figsize=figsize)
+                for name, energies, color, style in channels:
+                    bands = bands_k_by_band(energies, len(k_vec))
+                    for band in range(bands.shape[1]):
+                        plt.plot(k_dist, bands[:, band], color=color, ls=style,
+                                 lw=1, label=name if band == 0 else None)
+                if model.spinful:
+                    plt.legend(fontsize=8)
+                for x_value in k_node:
+                    plt.axvline(x_value, color="0.75", lw=0.8)
+                plt.xticks(k_node, labels)
+                plt.ylabel(energy_label)
+                plt.ylim(*energy_limits)
+                plt.tight_layout()
+                plt.show()
+            except Exception as exc:
+                print(f"Could not plot bands / levels: {exc}")
+
+    def _on_plot_spin(self, _):
+        self._real_space_plot = None
+        with self.plot_out:
+            clear_output()
+            try:
+                U = self._current_u()
+                if U is None:
+                    raise ValueError("Spin density is available only when U is provided.")
+                tb, _model, mf = self._ensure_solution()
+                if mf is None:
+                    raise ValueError("No mean-field result available.")
+                self._print_mf_summary(mf)
+                plot_site_values(tb.atoms, mf.spin_density, title="Spin density", mode="spin",
+                                 percent=self.spin_weight.value)
+                self._real_space_plot = {"kind": "spin", "signature": self._make_signature(),
+                                         "atoms": tb.atoms.copy(), "values": mf.spin_density.copy()}
+            except Exception as exc:
+                print(f"Could not plot spin density: {exc}")
+
+    def _on_plot_orbital(self, _):
+        self._real_space_plot = None
+        with self.plot_out:
+            clear_output()
+            try:
+                tb, model, mf = self._ensure_solution()
+                self._print_mf_summary(mf)
+                offset, energy_label = self._print_energy_reference()
+                dim_k = len(tb.periodic_dirs)
+                spinful = self._current_u() is not None
+                if dim_k == 0:
+                    k_vec = None
+                    ik = None
+                else:
+                    k_path = self._state.get("last_k_vec")
+                    if k_path is None:
+                        raise ValueError("Plot bands first so the k-path is defined.")
+                    ik = int(self.k_index.value)
+                    k_vec = np.atleast_1d(np.array(k_path[ik], dtype=float))
+
+                evals, psi = get_state_vector(
+                    model=model,
+                    band_index=int(self.band_index.value),
+                    k_vec=k_vec,
+                    spinful=spinful,
+                )
+                plot_orbital(
+                    tb.atoms,
+                    psi,
+                    int(self.band_index.value),
+                    spinful=spinful,
+                    signed=bool(self.signed.value),
+                    percent=self.orbital_weight.value,
+                    is_gamma=(dim_k == 0)
+                    or (k_vec is not None and np.linalg.norm(k_vec) < 1e-12),
+                )
+                self._real_space_plot = {
+                    "kind": "orbital", "signature": self._make_signature(), "atoms": tb.atoms.copy(),
+                    "psi": psi.copy(), "band_index": int(self.band_index.value), "spinful": spinful,
+                    "signed": bool(self.signed.value),
+                    "is_gamma": dim_k == 0 or (k_vec is not None and np.linalg.norm(k_vec) < 1e-12),
+                }
+                energy = np.ravel(evals)[int(self.band_index.value)] - offset
+                if k_vec is None:
+                    print(f"{energy_label} = {energy:.6f}")
+                else:
+                    print(f"k index = {ik}; k = {np.array(k_vec)}; {energy_label} = {energy:.6f}")
+            except Exception as exc:
+                print(f"Could not plot orbital: {exc}")
+
+    def _on_real_space_weight_change(self, change):
+        cached = self._real_space_plot
+        if cached is None or cached["signature"] != self._make_signature():
+            return
+        expected = self.spin_weight if cached["kind"] == "spin" else self.orbital_weight
+        if change["owner"] is not expected:
+            return
+        with self.plot_out:
+            clear_output(wait=True)
+            self._print_mf_summary(self._state["mf"])
+            if cached["kind"] == "spin":
+                plot_site_values(cached["atoms"], cached["values"], title="Spin density", mode="spin",
+                                 percent=self.spin_weight.value)
+            else:
+                plot_orbital(**{key: cached[key] for key in
+                               ("atoms", "psi", "band_index", "spinful", "signed", "is_gamma")},
+                             percent=self.orbital_weight.value)
+
+    @staticmethod
+    def _print_mf_summary(mf):
+        if mf is not None:
+            status = "Converged" if mf.converged else "WARNING: NOT CONVERGED — provisional result"
+            print(
+                f"{status}; iterations = {mf.n_iter}; "
+                f"maximum Δn = {mf.density_change:.3e}; threshold = {mf.tolerance:.3e}."
+            )
+            if not mf.converged:
+                display(Markdown("**WARNING: Hubbard self-consistency has not converged. The following plot is provisional.**"))
+
+
+def spin_resolved_bands(model, k_vec=None):
+    """Diagonalize collinear spin blocks explicitly, including at degeneracies."""
+    h = np.asarray(model.hamiltonian(**({"k_pts": k_vec} if k_vec is not None else {})))
+    if not model.spinful:
+        raise ValueError("Spin-resolved bands require a spinful model.")
+    if np.max(np.abs(h[..., :, 0, :, 1])) > 1e-12:
+        raise ValueError("Spin mixing is present; separate up/down bands are not defined.")
+    return np.linalg.eigvalsh(h[..., :, 0, :, 0]), np.linalg.eigvalsh(h[..., :, 1, :, 1])
+
+
+def bands_k_by_band(bands, n_kpts):
+    bands = np.asarray(bands, dtype=float)
+    if bands.ndim == 1:
+        bands = bands.reshape(1, -1)
+    if bands.shape[0] == n_kpts:
+        return bands
+    if bands.shape[1] == n_kpts:
+        return bands.T
+    raise RuntimeError(f"Unexpected bands shape: {bands.shape}")
+
+
+def get_state_vector(model, band_index: int, k_vec: Optional[np.ndarray], spinful: bool):
+    if k_vec is None:
+        evals, evecs = model.solve_ham(
+            return_eigvecs=True,
+            flatten_spin_axis=not spinful,
+        )
+    else:
+        evals, evecs = model.solve_ham(
+            k_pts=[k_vec],
+            return_eigvecs=True,
+            flatten_spin_axis=not spinful,
+        )
+    evals = np.array(evals)
+    evecs = np.array(evecs)
+    if k_vec is not None:
+        if evals.ndim > 1:
+            evals = evals[0]
+        if evecs.ndim > (3 if spinful else 2):
+            evecs = evecs[0]
+
+    nstates = len(evals)
+    if band_index < 0 or band_index >= nstates:
+        raise ValueError(f"Band index must be between 0 and {nstates - 1}.")
+    return evals, np.array(evecs[band_index])
+
+
+def periodic_dirs(atoms):
+    return [i for i, flag in enumerate(atoms.pbc) if flag]
+
+
+def structure_digest(atoms):
+    hasher = hashlib.md5()
+    hasher.update(np.asarray(atoms.get_atomic_numbers(), dtype=np.int16).tobytes())
+    hasher.update(np.asarray(atoms.get_positions(), dtype=float).tobytes())
+    hasher.update(np.asarray(atoms.cell.array, dtype=float).tobytes())
+    hasher.update(np.asarray(atoms.pbc, dtype=bool).tobytes())
+    return hasher.hexdigest()
+
+
+def site_scatter(ax, xy, weights, colors, scale=1400.0, edgecolor="k", alpha=0.85):
+    weights = np.asarray(weights, dtype=float)
+    maximum = weights.max() if weights.size and np.any(weights > 0) else 1.0
+    return ax.scatter(xy[:, 0], xy[:, 1], s=scale * weights / maximum, c=colors,
+                      edgecolors=edgecolor, linewidths=0.6, alpha=alpha, zorder=2)
+
+
+def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=75.0, weights=None):
+    carbon_indices = [i for i, symbol in enumerate(atoms.get_chemical_symbols()) if symbol == "C"]
+    xy, axes = project_positions_to_2d(atoms.get_positions()[carbon_indices])
+    values = np.atleast_1d(np.asarray(values, dtype=float))
+    if weights is None:
+        weights = np.abs(values) if mode == "spin" else np.abs(values) ** 2
+    weights = np.asarray(weights, dtype=float)
+    active = cumulative_weight_mask(weights, percent)
+    visible = weight_percent(weights, active)
+    fig, ax = plt.subplots(figsize=(6, 4))
+    suffix = f" · target {percent:g}% · shown {visible:.2f}%"
+    if not np.any(weights):
+        suffix += " (zero weight)"
+    ax.set_title(title + "\n" + suffix.lstrip(" ·"), fontsize=10)
+    ax.scatter(xy[:, 0], xy[:, 1], c=".8", s=10, zorder=1)
+    colors = np.where(values >= 0, "red", "blue") if mode in {"spin", "signed"} else np.full(len(values), "black")
+    site_scatter(ax, xy[active], weights[active], colors[active])
+    ax.set_aspect("equal")
+    ax.set_xlabel(f"Cartesian axis {axes[0]} (Å)")
+    ax.set_ylabel(f"Cartesian axis {axes[1]} (Å)")
+    plt.tight_layout()
+    plt.show()
+    return fig
+
+
+def plot_orbital(atoms, psi, band_index: int, spinful: bool, signed: bool, is_gamma: bool, percent=75.0):
+    if signed and not is_gamma:
+        raise ValueError("Signed orbital view is only enabled for isolated systems or at Gamma.")
+    psi = np.asarray(psi)
+    if spinful:
+        if psi.ndim == 1:
+            psi = psi.reshape(-1, 2)
+        elif psi.ndim != 2 or psi.shape[1] != 2:
+            raise ValueError(f"Unexpected spinful orbital shape: {psi.shape}")
+        channels = [(" spin up", psi[:, 0]), (" spin down", psi[:, 1])]
+    else:
+        channels = [("", psi)]
+    for name, coefficients in channels:
+        plot_site_values(
+            atoms, np.real(coefficients) if signed else np.abs(coefficients),
+            title=f"Orbital {band_index}{name}" + (" (signed amplitude)" if signed else ""),
+            mode="signed" if signed else "unsigned", percent=percent,
+            weights=np.abs(coefficients) ** 2,
+        )
+
+
+def display_app():
+    display(TightBindingApp())

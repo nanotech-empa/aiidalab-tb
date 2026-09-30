@@ -1,0 +1,39 @@
+{
+  "hoppings_eV": {
+    "1": -2.7,
+    "2": 0.0,
+    "3": -0.27
+  },
+  "U_eV": 3.24,
+  "shell_tolerance_A": 0.12,
+  "distance_tolerance_A": 0.1,
+  "nk": 37,
+  "threshold": 1e-06,
+  "max_steps": 1000,
+  "converged": true,
+  "iterations": 411,
+  "density_change": 9.920742863323007e-07,
+  "elapsed_seconds": 171.8555020779604,
+  "window_bands": {
+    "up": {
+      "min_count": 4,
+      "max_count": 4,
+      "indices": [
+        50,
+        51,
+        52,
+        53
+      ]
+    },
+    "down": {
+      "min_count": 4,
+      "max_count": 4,
+      "indices": [
+        50,
+        51,
+        52,
+        53
+      ]
+    }
+  }
+}

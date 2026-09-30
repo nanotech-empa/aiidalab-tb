@@ -1,0 +1,9 @@
+{
+  "iterations": 184,
+  "residual": 9.89757464875396e-09,
+  "converged": true,
+  "total_energy": -330.60451210377994,
+  "charge_error": 3.3306690738754696e-16,
+  "spin_min": -0.3214917503546588,
+  "spin_max": 0.32149175035465893
+}

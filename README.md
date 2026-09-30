@@ -1,0 +1,190 @@
+# AiiDAlab PythTB tight-binding
+
+Small AiiDAlab app for building pi-only tight-binding models from uploaded or selected structures with PythTB.
+
+The app keeps carbon atoms, identifies neighbor shells, plots finite-system levels or 1D band structures, and can run a simple collinear mean-field Hubbard calculation.
+
+
+Use the **Model periodicity** checkboxes to choose periodicity along cell vectors
+**a**, **b**, and **c**. They default to the PBC flags of each uploaded or selected
+geometry. For a ribbon periodic only along the first cell vector, keep **a**
+checked and uncheck **b** and **c** (`T F F`). Uncheck all three for a finite
+molecule. These settings apply to the tight-binding model; the imported structure
+is preserved. Changing periodicity clears previous results and updates the band
+and orbital controls. Band paths for 2D and 3D systems are not yet supported.
+
+The **Band / level plot** settings control the energy window in eV (default:
+**-4 to +4 eV**) and figure width and height in inches (default: **2 wide by
+6 tall**). Click **Plot bands** or **Plot levels** after editing them to redraw
+with the new settings. These display settings reuse the existing model solution.
+
+For 1D structures, **Δk (Å⁻¹)** controls reciprocal-space sampling, with a
+default of **0.01 Å⁻¹**. Smaller spacing gives more points. For periodic
+cell-vector length `L` in Å, the Brillouin-zone length is `2π / L` in Å⁻¹.
+The Γ–X–Γ path spans one BZ; Γ–X spans half. Including endpoints, the
+conversion is `n kpts = round(path length / spacing) + 1`. Editing the count
+updates `spacing = path length / (n kpts - 1)`.
+
+For a **17 Å** repeat, the BZ length is **0.369599 Å⁻¹**: the default gives
+**38 points along Γ–X–Γ**, while manually choosing **41 points** sets the
+spacing to approximately **0.009240 Å⁻¹**. Longer real-space cells use fewer
+points at the same spacing. New geometries, periodic directions, and paths
+recalculate the count from the current spacing. Counts are limited to 5000 and
+must include every path node. The spacing remains the requested target when
+integer rounding is needed; the actual mean spacing is shown below the controls.
+Segments include their high-symmetry nodes, so individual step lengths may
+differ slightly from that mean when intervals cannot be divided equally.
+The plotted path contains exactly the displayed number of points. This count
+also controls the periodic Hubbard integration mesh, as before; that mesh spans
+the full BZ without a repeated endpoint, independently of the selected plot path.
+
+The compact **Δk** field displays four decimal places (for example, `0.0091`)
+while retaining the full numerical value internally, so formatting does not
+change a manually selected point count.
+
+Click **Plot neighbors** for a separate schematic of the model's carbon atoms
+and neighbor bonds: **1st red, 2nd blue, 3rd green**. The number of shells follows
+the number of entered hoppings; zero hopping values still show their geometric
+shell, marked **off**. The plot uses the exact bond lists used by the solver,
+including periodic images in grey and both sides of boundary-crossing bonds.
+The table reports shell distances, actual bond-distance ranges, unique bonds
+per cell and minimum/maximum coordination per carbon. The view is a Cartesian
+2D projection; distances in the table are the full 3D distances. Plotting neighbors
+does not run the band or Hubbard solver and does not replace an existing band
+plot. Geometry, PBC, hopping and tolerance changes clear the old diagnostic.
+
+The **Show neighbor shells** checkboxes select any combination of the entered
+shells. All start checked; uncheck all for atoms only. After **Plot neighbors**,
+checkbox changes redraw immediately using the existing bond list. Hidden shells
+and their unused periodic-image atoms are omitted from the picture and legend;
+the view limits stay fixed to make comparisons easy. The table continues to list
+all model shells. Selections affect only the diagnostic display.
+
+Before Wannierization, **Orbital weight (%)** and **Spin weight (%)** also
+control the real-space plots (both default to **75%**). Orbital selection uses
+|c|²; spin-density selection uses |n_up − n_down|, preserving the red/blue sign.
+The percentage for each plotted spin component is relative to that component's
+weight; zero weight is shown explicitly. Grey dots retain the carbon geometry.
+Circle area is proportional to the displayed weight. Changing these controls
+redraws the existing matching plot from cached arrays without rerunning SCF.
+
+The **SCF Δn** input controls Hubbard self-consistency (default **1e-5**).
+Convergence requires the largest change in any site's spin-resolved occupation
+**after mixing** to be below this threshold. It is dimensionless, not an energy
+tolerance. Both finite and periodic solvers receive this setting; changing it
+invalidates the cached solution. Results report the achieved change, requested
+threshold and iteration count. A stopped, unconverged calculation is prominently
+marked provisional. **SCF max steps**, beside the threshold, controls the
+iteration limit (default **200**); increase it when the threshold is not reached.
+Changing either control clears the cached Hubbard and Wannier results. Click
+**Plot bands** to rerun self-consistency before Wannierization. Lower thresholds
+are stricter and may require more iterations. Mixing remains 0.3. These Hubbard
+controls are separate from the localization controls in Wannier post-processing.
+
+**Energy zero** defaults to **E − U/2 (neutral Hubbard)** when U is entered;
+for U = 3.24 eV the displayed energies are shifted down by 1.62 eV. The raw
+Hamiltonian uses onsite terms `U*n_down` and `U*n_up`. This display shift applies
+to bands, finite levels and printed orbital energies; it does not change the
+Hamiltonian, occupations, self-consistency or eigenvectors. Select **Raw energy**
+to display the unshifted eigenvalues. Without U, no offset is applied. This is an
+explicit Hubbard reference, **not a computed Fermi level for arbitrary hoppings**.
+
+Model conventions: one orbital per carbon, one electron per carbon at half
+filling, signed hoppings passed directly to PythTB, zero bare onsite energies,
+and no distance-dependent hopping rescaling. Periodic Hubbard calculations fix
+equal total spin populations; finite calculations fill the lowest states across
+both spins. Both spin channels are plotted. Initial moments are random with
+seed 123 (the historical internal name `afm_random` does not mean a staggered
+sublattice initialization). Different initial moments can yield different
+self-consistent magnetic solutions; convergence alone does not establish the
+ground state. These Hubbard settings are shown beside the convergence control.
+
+The app's **dist tol** defaults to **0.1 Å**, which includes all 140 first-neighbor
+bonds in the C104H32 geometry used for the band audit. Shell membership is still
+selected by distance from each detected shell's minimum distance; inspect the
+neighbor diagnostic for other geometries, particularly distorted higher shells.
+
+## Wannier post-processing
+
+After plotting a current **1D** band calculation, open **Wannier post-processing**.
+The panel reuses that calculation; it does not rerun SCF. Defaults are **four
+orbitals per spin**, an energy window of **−0.5 to +0.5 eV in the selected display
+reference**, and an independent **61-point uniform full-BZ mesh** without repeated
+endpoints. The uploaded C104H32 nearest-neighbor example has four isolated bands
+per spin in this window. A converged Hubbard result is required.
+
+The app uses PythTB's `Wannier.project` and `Wannier.maxloc` directly. Atomic
+trial orbitals are selected with SciPy pivoted QR and checked for rank throughout
+the mesh. No localization algorithm is reimplemented. The only Hamiltonian
+conversion is projection into PythTB's Wannier gauge followed by a NumPy Fourier
+transform; the resulting onsite and hopping matrices are built into a new
+PythTB `TBModel`. Validation compares it against the original model on a separate
+k grid, and checks orthonormality, normalization, and Hermiticity. Localization
+status comes from PythTB's convergence report; unconverged orbitals are marked
+provisional. The spread threshold is independent of the Hubbard SCF threshold. Defaults
+are 20000 localization iterations, spread-change threshold 1e-8 Å², PythTB
+un-normalized gradient threshold 1e-2, and step size 1.0. Both criteria must
+pass. The gradient threshold is explicit: the native gradient for this long
+unit cell plateaus around 1.6e-3 even after the spread stops changing at about
+1e-11 Å² per step. Stricter settings can therefore leave a result provisional;
+accurate band reconstruction alone is not treated as proof of convergence.
+
+- **Simplified model:** black dots are home-cell Wannier centers, grey dots are
+  translated centers. Links connect retained hoppings. Color shows signed t
+  when real, or |t| when complex. Onsite terms are listed in the hopping table.
+- **Overlay orbital on structure**, inside **Simplified model**: show the chosen
+  Wannier orbital over the original carbon structure. The **Orbital** dropdown
+  is enabled when the overlay is on. The separate **Wannier orbitals** tab has
+  its own **Show orbitals** selector for all orbitals or one selected orbital. Circle area represents atomic-basis weight and
+  color represents phase in the same gauge as the hopping matrices and export. These are coefficients in the atomic
+  pz basis, not reconstructed DFT radial wavefunctions.
+- **Orbital weight (%)** (default **75%**): display the largest atomic |c|²
+  contributions until at least the requested fraction of the full orbital norm
+  is reached. Equal weights at the boundary are included together, so the
+  displayed fraction can exceed the target. The selection uses all computed
+  cells before clipping to **Show ± cells**; titles report the actual visible
+  fraction and selected weight outside the view. Applies to both orbital tabs
+  and the overlay. Coefficients are not renormalized or truncated in the model
+  or download.
+- **Log hopping colors**, inside **Simplified model**: optional logarithmic
+  coloring. Real hoppings use a symmetric signed log scale (blue negative,
+  red positive), linear below the smallest displayed nonzero |t| (with a floor
+  of 1e-12 times the maximum). Complex hoppings use log |t|. The colorbar retains
+  eV units. This changes colors only, independently of the Hamiltonian cutoff.
+- **Keep |t| ≥:** remove weaker hopping terms from the simplified Hamiltonian.
+  Onsite energies are always preserved and Hermitian partners are removed
+  together. This does not rerun localization or SCF. The plot compares original,
+  full Wannier and simplified bands and reports the maximum band errors.
+- **Show ± cells:** restrict the schematic display, not the retained Hamiltonian.
+- **Show spin / Compare both spins in bands:** inspect spin-up and spin-down
+  independently or compare both band structures. Each spin channel has its own
+  Wannier orbitals and hoppings. The main band plot also has **Plot spin:
+  Up / Down / Both**, obtained by diagonalizing the collinear spin blocks rather
+  than assigning alternating or degenerate eigenstates to spins.
+- **Download:** ZIP with full and simplified hopping matrices, Wannier
+  coefficients, centers, carbon mapping, model settings, validation and PythTB
+  localization logs. `H_R` contains both R and −R; do not double-count their
+  Hermitian partners when importing it elsewhere.
+
+The Hubbard mean-field potential is included in these spin-dependent one-body
+Hamiltonians. **No effective interaction U has been derived, and the atomic pz
+U must not be added again.** Building an interacting reduced Hubbard model
+requires projecting the interaction into a chosen Wannier basis and handling
+inter-orbital terms and double counting separately.
+
+For an isolated group, the window must select the same N bands throughout the
+BZ. Optional disentanglement uses PythTB's existing public band-index API when
+the outer and frozen windows select fixed band memberships. If the frozen
+window already specifies all N states, ordinary projection/localization is
+sufficient. PythTB 2.0.2's varying-membership 1D energy-window path has a
+reproduced dimensionality error; such requests are rejected explicitly. The
+four-band example does not need disentanglement. No PythTB code or dependency
+versions were changed.
+
+## Saved validation snapshot
+
+The [2026-09-30 validation snapshot](validation/2026-09-30/SNAPSHOT.md) contains
+the reference structure, numerical checks, saved reduced models, preview figures
+and historical diagnostic scripts. The copied artifacts have SHA256 checksums;
+the snapshot notes which earlier results are superseded and the remaining
+scientific limitations. The portable regression suite is in `tests/`.

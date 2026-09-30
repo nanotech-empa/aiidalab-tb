@@ -1,0 +1,19 @@
+{
+  "python": "3.12.11",
+  "packages": {
+    "pythtb": "2.0.2",
+    "numpy": "2.5.1",
+    "ase": "3.26.0",
+    "ipywidgets": "8.1.8",
+    "aiida-core": "2.8.0",
+    "aiidalab": "26.5.2"
+  },
+  "test_command": "pytest -q tests",
+  "tests_passed": 90,
+  "test_warnings": "433 ASE/NumPy deprecation warnings",
+  "discovery_audit_before": "PASS",
+  "discovery_audit_after": "PASS",
+  "artifact_checksums": "67 verified",
+  "repository": "https://github.com/nanotech-empa/aiidalab-tb",
+  "visibility": "private"
+}

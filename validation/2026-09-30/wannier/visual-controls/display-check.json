@@ -1,0 +1,26 @@
+{
+  "orbital_1": {
+    "target_percent": 75,
+    "shown_percent": 78.14888119160868,
+    "selected_outside_percent": 0.0,
+    "displayed_sites": 5
+  },
+  "orbital_2": {
+    "target_percent": 75,
+    "shown_percent": 78.14882525164877,
+    "selected_outside_percent": 0.0,
+    "displayed_sites": 5
+  },
+  "orbital_3": {
+    "target_percent": 75,
+    "shown_percent": 77.8444732492712,
+    "selected_outside_percent": 0.0,
+    "displayed_sites": 10
+  },
+  "orbital_4": {
+    "target_percent": 75,
+    "shown_percent": 77.84439741506836,
+    "selected_outside_percent": 0.0,
+    "displayed_sites": 10
+  }
+}

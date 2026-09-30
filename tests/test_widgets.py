@@ -1,0 +1,534 @@
+from itertools import product
+
+import ipywidgets as ipw
+import numpy as np
+import pytest
+import traitlets as tl
+from ase import Atoms
+
+from aiidalab_tb import widgets
+
+
+class StructureSelector(ipw.VBox):
+    structure = tl.Instance(Atoms, allow_none=True, default_value=None)
+
+
+@pytest.fixture
+def make_app(monkeypatch):
+    apps = []
+
+    def factory(atoms=None):
+        selector = StructureSelector(structure=atoms)
+        monkeypatch.setattr(widgets, "make_structure_selector", lambda: selector)
+        app = widgets.TightBindingApp()
+        apps.append(app)
+        return app
+
+    yield factory
+    for app in apps:
+        for checkbox in app.pbc_checkboxes:
+            checkbox.close()
+        app.structure_selector.close()
+        app.close()
+
+
+def carbon_chain(axis=0, pbc=(True, True, True)):
+    positions = np.zeros((2, 3))
+    positions[1, axis] = 1.42
+    cell = np.full(3, 10.0)
+    cell[axis] = 2.84
+    return Atoms("C2", positions=positions, cell=cell, pbc=pbc)
+
+
+def selected_pbc(app):
+    return tuple(checkbox.value for checkbox in app.pbc_checkboxes)
+
+
+def test_periodicity_controls_wait_for_structure(make_app):
+    app = make_app()
+    assert all(checkbox.disabled for checkbox in app.pbc_checkboxes)
+    assert selected_pbc(app) == (False, False, False)
+    with pytest.raises(ValueError, match="select a structure first"):
+        app._ensure_solution()
+
+
+@pytest.mark.parametrize("pbc", list(product([False, True], repeat=3)))
+def test_loaded_geometry_sets_periodicity_and_controls(make_app, pbc):
+    app = make_app()
+    app.structure_selector.structure = carbon_chain(pbc=pbc)
+    assert selected_pbc(app) == pbc
+    assert not any(checkbox.disabled for checkbox in app.pbc_checkboxes)
+    assert app.k_path.disabled == (sum(pbc) != 1)
+    assert app.btn_bands.disabled == (sum(pbc) > 1)
+    if sum(pbc) > 1:
+        assert app.btn_bands.description == f"{sum(pbc)}D path unavailable"
+
+
+def test_preloaded_geometry_sets_periodicity(make_app):
+    app = make_app(carbon_chain(pbc=(False, True, False)))
+    assert selected_pbc(app) == (False, True, False)
+    assert not app.k_path.disabled
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_override_reaches_model_and_changes_chain_spectrum(make_app, axis):
+    atoms = carbon_chain(axis=axis)
+    original = atoms.copy()
+    app = make_app(atoms)
+    for index, checkbox in enumerate(app.pbc_checkboxes):
+        checkbox.value = index == axis
+
+    tb, model, mf = app._ensure_solution()
+    assert tb.periodic_dirs == [axis]
+    assert tb.atoms.pbc.tolist() == [index == axis for index in range(3)]
+    assert mf is None
+    # A two-site uniform chain has energies +/- 2|t| at Gamma, zero at X.
+    bands = np.asarray(model.solve_ham(k_pts=[[0.0], [0.5]]))
+    np.testing.assert_allclose(np.sort(bands, axis=-1), [[-5.4, 5.4], [0, 0]], atol=1e-12)
+    periodic_signature = app._make_signature()
+    assert app._ensure_solution()[0] is tb
+
+    app.pbc_checkboxes[axis].value = False
+    finite_tb, finite_model, _ = app._ensure_solution()
+    assert finite_tb is not tb
+    assert finite_tb.periodic_dirs == []
+    np.testing.assert_allclose(np.sort(finite_model.solve_ham()), [-2.7, 2.7])
+    assert app._make_signature() != periodic_signature
+    assert atoms == original
+    assert app.structure_selector.structure is atoms
+
+
+def test_pbc_change_clears_previous_solution_and_k_path(make_app, monkeypatch):
+    app = make_app(carbon_chain(pbc=(True, False, False)))
+    app.n_kpts.value = 5
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    app._on_plot_bands(None)
+    assert app._state["tb"] is not None
+    assert app._state["last_k_vec"] is not None
+    app.band_index.value = 1
+    app.k_index.value = 2
+
+    app.pbc_checkboxes[0].value = False
+    for key in ["signature", "tb", "model", "mf", "last_k_vec",
+                "last_k_dist", "last_k_node", "last_k_labels"]:
+        assert app._state[key] is None
+    assert app.band_index.value == 0
+    assert app.k_index.value == app.k_index.max == 0
+    assert app.k_index.disabled
+    assert app.n_kpts.disabled
+    assert app.btn_bands.description == "Plot levels"
+
+
+def test_new_geometry_and_clear_reset_overrides(make_app):
+    app = make_app(carbon_chain())
+    app.pbc_checkboxes[1].value = False
+    app.pbc_checkboxes[2].value = False
+    replacement = carbon_chain(pbc=(False, False, True))
+    app.structure_selector.structure = replacement
+    assert selected_pbc(app) == (False, False, True)
+    app.structure_selector.structure = None
+    assert selected_pbc(app) == (False, False, False)
+    assert all(checkbox.disabled for checkbox in app.pbc_checkboxes)
+    assert app._state["structure_digest"] is None
+    assert app._state["tb"] is None
+
+
+def test_summary_and_spin_controls_follow_override(make_app, monkeypatch):
+    displayed = []
+    monkeypatch.setattr(widgets, "display", displayed.append)
+    app = make_app(carbon_chain())
+    app.u_text.value = "1.0"
+    assert app.btn_spin.disabled
+    app.pbc_checkboxes[1].value = False
+    assert app.btn_spin.disabled
+    app.pbc_checkboxes[2].value = False
+    assert not app.btn_spin.disabled
+    assert not app.btn_orbital.disabled
+    assert not app.k_path.disabled
+    assert "PBC = [True, False, False]" in displayed[-1].data
+    assert "periodic directions = [0]" in displayed[-1].data
+    app.u_text.value = ""
+    assert app.btn_spin.disabled
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_reciprocal_spacing_default_uses_periodic_vector_length(make_app, axis):
+    atoms = carbon_chain(axis=axis, pbc=[index == axis for index in range(3)])
+    # A skew vector with length 17 Å checks both the selected axis and its norm.
+    vector = np.zeros(3)
+    vector[axis] = 15.0
+    vector[(axis + 1) % 3] = 8.0
+    atoms.cell[axis] = vector
+    app = make_app(atoms)
+    assert app.k_spacing.value == 0.01
+    assert not app.k_spacing.disabled
+    assert app.n_kpts.value == 38
+    assert app.n_kpts.min == 3
+    assert "0.3696" in app.sampling_info.value
+
+
+def test_spacing_and_count_update_in_both_directions(make_app):
+    atoms = carbon_chain(pbc=(True, False, False))
+    atoms.cell[0] = [17, 0, 0]
+    app = make_app(atoms)
+    app.n_kpts.value = 41
+    assert app.n_kpts.value == 41
+    assert app.k_spacing.value == pytest.approx(2 * np.pi / (17 * 40))
+    app.k_spacing.value = 0.005
+    assert app.n_kpts.value == 75
+    assert app.k_spacing.value == 0.005
+
+
+def test_path_and_cell_changes_preserve_spacing(make_app):
+    atoms = carbon_chain(pbc=(True, False, False))
+    atoms.cell[0] = [17, 0, 0]
+    app = make_app(atoms)
+    app.n_kpts.value = 41
+    spacing = app.k_spacing.value
+    app.k_path.value = "G X"
+    assert app.n_kpts.value == 21
+    assert app.k_spacing.value == spacing
+    app.k_path.value = "G X G"
+    assert app.n_kpts.value == 41
+    larger_cell = atoms.copy()
+    larger_cell.cell[0] *= 2
+    app.structure_selector.structure = larger_cell
+    assert app.n_kpts.value == 21
+    assert app.k_spacing.value == spacing
+
+
+def test_sampling_change_clears_solution_and_exact_plot_count(make_app, monkeypatch):
+    atoms = carbon_chain(pbc=(True, False, False))
+    atoms.cell[0] = [17, 0, 0]
+    app = make_app(atoms)
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    app._on_plot_bands(None)
+    assert len(app._state["last_k_vec"]) == app.n_kpts.value == 38
+    assert app._state["model"] is not None
+    app.k_index.value = 10
+    app.n_kpts.value = 41
+    assert app._state["model"] is None
+    assert app._state["last_k_vec"] is None
+    assert app.k_index.value == app.k_index.max == 0
+    app._on_plot_bands(None)
+    assert len(app._state["last_k_vec"]) == 41
+    assert app.k_index.max == 40
+
+
+@pytest.mark.parametrize("spacing", [0.0, -0.01, np.nan, np.inf])
+def test_invalid_spacing_is_reported_and_recovers(make_app, spacing):
+    app = make_app(carbon_chain(pbc=(True, False, False)))
+    app.k_spacing.value = spacing
+    assert "positive, finite" in app.sampling_info.value
+    with pytest.raises(ValueError, match="positive, finite"):
+        app._ensure_solution()
+    app.k_spacing.value = 0.01
+    assert app._sampling_error is None
+    assert app._ensure_solution()[0] is not None
+
+
+def test_sampling_control_handles_invalid_path_and_finite_geometry(make_app):
+    app = make_app(carbon_chain(pbc=(True, False, False)))
+    app.k_path.value = "G Z G"
+    assert "Invalid 1D special point" in app.sampling_info.value
+    app.k_path.value = "G G"
+    assert "nonzero length" in app.sampling_info.value
+    app.k_path.value = "G X G"
+    assert app._sampling_error is None
+    app.pbc_checkboxes[0].value = False
+    assert app.k_spacing.disabled
+    assert app.n_kpts.disabled
+    assert app.sampling_info.value == ""
+
+
+def test_compact_spacing_preserves_manual_count_and_accepts_edits(make_app):
+    atoms = carbon_chain(pbc=(True, False, False))
+    atoms.cell[0] = [17, 0, 0]
+    app = make_app(atoms)
+    app.n_kpts.value = 41
+    assert app.k_spacing.text.value == "0.0092"
+    assert app.k_spacing.value == pytest.approx(2 * np.pi / (17 * 40))
+    assert app.n_kpts.value == 41
+    app.k_spacing.text.value = "0.0100"
+    assert app.k_spacing.value == 0.01
+    assert app.n_kpts.value == 38
+    app.k_spacing.text.value = "bad input"
+    assert "positive, finite" in app.sampling_info.value
+    app.k_spacing.text.value = "0.0100"
+    assert app._sampling_error is None
+
+
+def test_neighbor_view_does_not_run_solver_or_replace_band_plot(make_app, monkeypatch):
+    app = make_app(carbon_chain(pbc=(True, False, False)))
+    app.n_kpts.value = 5
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    app._on_plot_bands(None)
+    model = app._state["model"]
+    assert model is not None
+    app.plot_out.append_stdout("existing band plot")
+    band_output = app.plot_out.outputs
+    app.u_text.value = "3.0"
+
+    def unexpected_solver(*args, **kwargs):
+        raise AssertionError("Neighbor plot must not solve a Hamiltonian")
+
+    monkeypatch.setattr(widgets.NanoGrapheneTB, "build_model", unexpected_solver)
+    monkeypatch.setattr(widgets, "solve_hubbard_mean_field_periodic", unexpected_solver)
+    summaries = []
+    monkeypatch.setattr(widgets, "display", summaries.append)
+    app._on_plot_neighbors(None)
+    assert len(summaries) == 1
+    assert "Bonds/cell" in summaries[0].data
+    assert app.plot_out.outputs == band_output
+    assert app._state["model"] is model
+
+
+def test_neighbor_plot_is_cleared_when_connectivity_changes(make_app, monkeypatch):
+    app = make_app(carbon_chain())
+    cleared = []
+    monkeypatch.setattr(app.neighbor_out, "clear_output", lambda *args, **kwargs: cleared.append(True))
+    app.t_text.value = "-2.7, 0, -0.27"
+    app.dist_tol.value = 0.06
+    app.shell_tol.value = 0.10
+    app.pbc_checkboxes[1].value = False
+    app.structure_selector.structure = carbon_chain(pbc=(False, False, False))
+    assert len(cleared) == 5
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_scf_threshold_reaches_solver_and_invalidates_solution(make_app, periodic):
+    atoms = carbon_chain(pbc=(periodic, False, False))
+    atoms.cell[0] = [10, 0, 0]  # Isolated dimers, also in the periodic branch.
+    app = make_app(atoms)
+    assert app.scf_tol.value == 1e-5
+    assert app.dist_tol.value == 0.1
+    assert app.scf_tol.disabled
+    app.u_text.value = "3.24"
+    app.n_kpts.value = 5
+    assert not app.scf_tol.disabled
+    _, model, mf = app._ensure_solution()
+    assert mf.converged
+    assert mf.tolerance == 1e-5
+    assert mf.density_change < 1e-5
+    app.scf_tol.value = 1e-7
+    assert app._state["model"] is None
+    _, tighter_model, tighter = app._ensure_solution()
+    assert tighter_model is not model
+    assert tighter.converged
+    assert tighter.tolerance == 1e-7
+    assert tighter.density_change < 1e-7
+    assert tighter.n_iter > mf.n_iter
+
+
+@pytest.mark.parametrize("tol", [0, -1e-5, np.nan, np.inf])
+def test_invalid_scf_threshold_prevents_solving(make_app, tol):
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    app.u_text.value = "3.24"
+    app.scf_tol.value = tol
+    with pytest.raises(ValueError, match="SCF convergence threshold"):
+        app._ensure_solution()
+    assert app._state["model"] is None
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_scf_step_limit_reaches_solver_and_invalidates_results(make_app, periodic):
+    atoms = carbon_chain(pbc=(periodic, False, False))
+    atoms.cell[0] = [10, 0, 0]
+    app = make_app(atoms)
+    assert app.scf_max_iter.value == 200
+    assert app.scf_max_iter.disabled
+    app.u_text.value = "3.24"
+    app.n_kpts.value = 5
+    app.scf_tol.value = 1e-7
+    assert not app.scf_max_iter.disabled
+    app.scf_max_iter.value = 1
+    _, model, stopped = app._ensure_solution()
+    assert not stopped.converged
+    assert stopped.n_iter == 1
+    app.wannier_panel.results = {"old": object()}
+    old_signature = app._make_signature()
+    app.scf_max_iter.value = 1000
+    assert app._make_signature() != old_signature
+    assert app._state["model"] is None
+    assert not app.wannier_panel.results
+    assert "maximum 1000 iterations" in app.hubbard_info.value
+    _, new_model, converged = app._ensure_solution()
+    assert new_model is not model
+    assert converged.converged
+    assert 1 < converged.n_iter <= 1000
+    assert converged.density_change < 1e-7
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_energy_reference_centers_half_filled_dimer_without_resolving(make_app, monkeypatch, periodic):
+    atoms = carbon_chain(pbc=(periodic, False, False))
+    atoms.cell[0] = [10, 0, 0]
+    app = make_app(atoms)
+    app.u_text.value = "3.24"
+    app.n_kpts.value = 5
+    plots = []
+
+    def capture():
+        ax = widgets.plt.gca()
+        # The periodic plot adds vertical node guides after its band lines.
+        data = [np.array(line.get_ydata()) for line in ax.lines[:4]]
+        plots.append((np.array(data), ax.get_ylabel()))
+        widgets.plt.close("all")
+
+    monkeypatch.setattr(widgets.plt, "show", capture)
+    app._on_plot_bands(None)
+    model = app._state["model"]
+    assert model is not None
+    centered, label = plots[-1]
+    assert centered.mean() == pytest.approx(0, abs=1e-12)
+    assert label == "E − U/2 (eV)"
+    app.energy_reference.value = "raw"
+    app._on_plot_bands(None)
+    raw, label = plots[-1]
+    np.testing.assert_allclose(raw - centered, 1.62, atol=1e-12)
+    assert label == "Energy (eV; raw)"
+    assert app._state["model"] is model
+
+
+def test_standard_tb_has_no_energy_offset(make_app):
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    assert app._display_energy_reference()[0] == 0
+
+
+def test_unconverged_result_is_explicitly_provisional(monkeypatch, capsys):
+    from aiidalab_tb.model import NanoGrapheneTB
+    tb = NanoGrapheneTB(carbon_chain(pbc=(False, False, False)))
+    tb.set_hoppings([-2.7])
+    mf = tb.solve_hubbard_mean_field(U=3.24, max_iter=1, tol=1e-5)
+    assert not mf.converged
+    assert mf.density_change >= mf.tolerance
+    messages = []
+    monkeypatch.setattr(widgets, "display", messages.append)
+    widgets.TightBindingApp._print_mf_summary(mf)
+    assert "NOT CONVERGED" in capsys.readouterr().out
+    assert "provisional" in messages[0].data
+
+
+def test_wannier_postprocessing_requires_bands_and_cutoff_does_not_resolve(make_app, monkeypatch):
+    atoms = carbon_chain(pbc=(True, False, False))
+    atoms.cell[0] = [10, 0, 0]
+    app = make_app(atoms)
+    panel = app.wannier_panel
+    assert panel.run.disabled
+    with pytest.raises(ValueError, match="Plot bands"):
+        app._wannier_inputs()
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    app.n_kpts.value = 5
+    app._on_plot_bands(None)
+    assert not panel.run.disabled
+    source_model = app._state["model"]
+    panel.n_wannier.value = 2
+    panel.energy_min.value = -3
+    panel.energy_max.value = 3
+    panel.nk.value = 11
+    panel._on_run(None)
+    assert "spinless" in panel.results, panel.status.value
+    result = panel.results["spinless"]
+    assert result.metrics["independent_k_band_error_eV"] < 1e-10
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Postprocessing must not rerun the parent calculation")
+
+    monkeypatch.setattr(app, "_ensure_solution", unexpected)
+    # These display controls must redraw the relevant view without recalculation.
+    from aiidalab_tb import wannier_widgets
+    monkeypatch.setattr(wannier_widgets, "wannierize", unexpected)
+    calls = []
+    def capture_network(*args, **kwargs):
+        calls.append(("network", args[4], kwargs))
+        return widgets.plt.figure()
+    def capture_orbitals(*args, **kwargs):
+        calls.append(("orbitals", kwargs["orbital"], kwargs))
+        return widgets.plt.figure()
+    monkeypatch.setattr(wannier_widgets, "plot_wannier_network", capture_network)
+    monkeypatch.setattr(wannier_widgets, "plot_wannier_orbitals", capture_orbitals)
+    assert panel.tabs.children[0] is panel.network_view
+    assert panel.tabs.children[2] is panel.orbitals_view
+    assert panel.orbital.disabled
+    panel.overlay.value = True
+    assert not panel.orbital.disabled
+    assert calls[-1][0:2] == ("network", 0)
+    panel.orbital.value = 1
+    assert calls[-1][0:2] == ("network", 1)
+    panel.orbital_view.value = 1
+    assert calls[-1][0:2] == ("orbitals", 1)
+    panel.weight_percent.value = 90
+    assert all(call[2]["percent"] == 90 for call in calls[-2:])
+    panel.log_hoppings.value = True
+    assert calls[-1][2]["logarithmic"]
+    panel.overlay.value = False
+    assert panel.orbital.disabled and calls[-1][1] is None
+    assert panel.results["spinless"] is result
+    panel.hop_cutoff.value = 3.
+    assert panel.results["spinless"] is result
+    assert app._state["model"] is source_model
+    assert np.max(abs(panel.simplified["spinless"][2])) < 1e-10
+    assert "Download full and simplified" in panel.download.value
+    app.t_text.value = "-2.5"
+    assert panel.run.disabled
+    assert not panel.results
+    assert panel.download.value == ""
+
+
+def test_spin_band_selection_uses_hamiltonian_blocks(make_app):
+    from aiidalab_tb.model import NanoGrapheneTB
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    tb = NanoGrapheneTB(app._current_atoms())
+    tb.set_hoppings([-2.7])
+    model = tb.build_model(spinful=True, n_up=[.9, .8], n_dn=[.1, .2], U=3.24)
+    up, down = widgets.spin_resolved_bands(model)
+    assert np.mean(up) < np.mean(down)
+    np.testing.assert_allclose(np.sort(np.r_[up, down]), model.solve_ham(), atol=1e-12)
+    app.band_spin.value = "up"
+    channels = app._band_channels(model, None, 1.62)
+    assert len(channels) == 1 and channels[0][0] == "Spin up"
+    np.testing.assert_allclose(channels[0][1], up - 1.62)
+    app.band_spin.value = "down"
+    channels = app._band_channels(model, None, 1.62)
+    assert len(channels) == 1 and channels[0][0] == "Spin down"
+    np.testing.assert_allclose(channels[0][1], down - 1.62)
+    app.band_spin.value = "both"
+    assert len(app._band_channels(model, None, 1.62)) == 2
+
+
+def test_unconverged_hubbard_is_not_wannierized(make_app, monkeypatch):
+    atoms = carbon_chain(pbc=(True, False, False))
+    atoms.cell[0] = [10, 0, 0]
+    app = make_app(atoms)
+    app.u_text.value = "3.24"
+    app.n_kpts.value = 5
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    app._on_plot_bands(None)
+    app._state["mf"].converged = False
+    app.wannier_panel._on_run(None)
+    assert "Converge the Hubbard" in app.wannier_panel.status.value
+    assert not app.wannier_panel.results
+
+
+@pytest.mark.parametrize("kind", ["spin", "orbital"])
+def test_real_space_percent_redraws_cached_result_without_scf(make_app, monkeypatch, kind):
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    app.u_text.value = "3.24"
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    if kind == "spin":
+        app._on_plot_spin(None)
+    else:
+        app._on_plot_orbital(None)
+    model = app._state["model"]
+    assert app._real_space_plot["kind"] == kind
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Display percentage must not solve the Hamiltonian")
+    monkeypatch.setattr(app, "_ensure_solution", unexpected)
+    calls = []
+    target = "plot_site_values" if kind == "spin" else "plot_orbital"
+    monkeypatch.setattr(widgets, target, lambda *args, **kwargs: calls.append(kwargs))
+    control = app.spin_weight if kind == "spin" else app.orbital_weight
+    assert control.value == 75
+    control.value = 90
+    assert calls[-1]["percent"] == 90
+    assert app._state["model"] is model

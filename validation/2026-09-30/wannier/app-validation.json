@@ -1,0 +1,92 @@
+{
+  "up": {
+    "k_points": 61,
+    "n_wannier": 4,
+    "outer_count_min": 4,
+    "outer_count_max": 4,
+    "initial_total_spread_A2": 34.93825385383026,
+    "final_total_spread_A2": 34.82938684342473,
+    "min_projection_singular_value": 0.42476355640998287,
+    "orthonormality_error": 3.146372051931229e-13,
+    "fourier_mesh_error_eV": 8.326672684688674e-16,
+    "hermitian_pair_error_eV": 6.036823744576322e-17,
+    "norm_error": 1.2034817586936697e-13,
+    "localization_converged": true,
+    "disentanglement_converged": null,
+    "max_localization_iterations": 20000,
+    "spread_tolerance": 1e-08,
+    "gradient_threshold": 0.01,
+    "localization_step_size": 1.0,
+    "independent_k_band_error_eV": 1.705857677336553e-13,
+    "window_consistent_on_validation_grid": true,
+    "cutoff_eV": 0.03,
+    "simplification_error_eV": 0.012500609199149082,
+    "centers_A": [
+      [
+        12.997950289611179,
+        8.941510605760996,
+        7.499999930000041
+      ],
+      [
+        4.314483591840981,
+        32.55850735936801,
+        7.499999929999419
+      ],
+      [
+        4.328115967102173,
+        20.923517946786795,
+        7.499999929999079
+      ],
+      [
+        12.984233944606453,
+        20.576537818990825,
+        7.499999929999412
+      ]
+    ]
+  },
+  "down": {
+    "k_points": 61,
+    "n_wannier": 4,
+    "outer_count_min": 4,
+    "outer_count_max": 4,
+    "initial_total_spread_A2": 34.938253853818914,
+    "final_total_spread_A2": 34.82938684256024,
+    "min_projection_singular_value": 0.4247635564099825,
+    "orthonormality_error": 3.4838798512755017e-13,
+    "fourier_mesh_error_eV": 7.771561172376096e-16,
+    "hermitian_pair_error_eV": 5.585311056852102e-17,
+    "norm_error": 1.1290968160437842e-13,
+    "localization_converged": true,
+    "disentanglement_converged": null,
+    "max_localization_iterations": 20000,
+    "spread_tolerance": 1e-08,
+    "gradient_threshold": 0.01,
+    "localization_step_size": 1.0,
+    "independent_k_band_error_eV": 1.7064127888488656e-13,
+    "window_consistent_on_validation_grid": true,
+    "cutoff_eV": 0.03,
+    "simplification_error_eV": 0.012500609199147306,
+    "centers_A": [
+      [
+        12.997950289611232,
+        8.941510605761037,
+        7.499999930000076
+      ],
+      [
+        4.31448359184099,
+        32.55850735936807,
+        7.499999929999432
+      ],
+      [
+        4.328115967102208,
+        20.92351794678695,
+        7.499999929999139
+      ],
+      [
+        12.984233944606475,
+        20.576537818990868,
+        7.499999929999425
+      ]
+    ]
+  }
+}

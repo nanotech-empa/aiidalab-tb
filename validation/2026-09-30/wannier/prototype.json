@@ -1,0 +1,17 @@
+{
+  "n_wannier": 4,
+  "spin": "up",
+  "nk": 61,
+  "trial_carbon_indices": [
+    9,
+    94,
+    62,
+    41
+  ],
+  "initial_total_spread": 34.93825385381895,
+  "final_total_spread": 34.857783580870446,
+  "orthonormality_error": 7.105427366202159e-14,
+  "mesh_spectrum_error_eV": 2.4480417692984702e-14,
+  "independent_k_spectrum_error_eV": 3.352873534367973e-14,
+  "hermiticity_error_eV": 7.816041058999314e-16
+}

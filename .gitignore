@@ -1,0 +1,13 @@
+# Python and editable-install artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+# Jupyter-generated copies and widget checkpoints
+.ipynb_checkpoints/
+/tb-[0-9]*.ipynb
+# Local environment files
+.env
+.venv/

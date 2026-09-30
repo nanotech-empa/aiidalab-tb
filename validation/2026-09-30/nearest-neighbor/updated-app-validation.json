@@ -1,0 +1,10 @@
+{
+  "converged": true,
+  "iterations": 42,
+  "threshold": 1e-05,
+  "achieved_delta_n": 9.111771806624702e-06,
+  "n_kpts": 37,
+  "first_neighbor_bonds": 140,
+  "display_label": "E \u2212 U/2 (eV)",
+  "max_band_difference_from_tol_1e8_eV": 0.00041982607698942687
+}
