@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from ase import Atoms
@@ -313,7 +313,9 @@ class NanoGrapheneTB:
         mixing: float = 0.3,
         init_spin: str = "afm_random",
         seed: int = 123,
+        progress_callback: Optional[Callable[[int, float], None]] = None,
     ) -> MeanFieldResult:
+        """Solve SCF, optionally reporting (iteration, maximum mixed Δn)."""
         validate_scf_tolerance(tol)
         if filling == "half":
             n_electrons = float(self.n)
@@ -338,6 +340,8 @@ class NanoGrapheneTB:
                 np.max(np.abs(n_dn_next - n_dn)),
             )
             n_up, n_dn = n_up_next, n_dn_next
+            if progress_callback is not None:
+                progress_callback(iteration, float(error))
             if error < tol:
                 converged = True
                 break
@@ -485,7 +489,9 @@ def solve_hubbard_mean_field_periodic(
     mixing: float = 0.3,
     init_spin: str = "afm_random",
     seed: int = 123,
+    progress_callback: Optional[Callable[[int, float], None]] = None,
 ) -> MeanFieldResult:
+    """Solve periodic SCF, optionally reporting (iteration, maximum mixed Δn)."""
     validate_scf_tolerance(tol)
     dim_k = len(tb_builder.periodic_dirs)
     if dim_k != 1:
@@ -554,6 +560,8 @@ def solve_hubbard_mean_field_periodic(
         n_up, n_dn = n_up_next, n_dn_next
         last_evals_all = evals_all
         last_evecs_all = evecs_all
+        if progress_callback is not None:
+            progress_callback(iteration, float(error))
         if error < tol:
             converged = True
             break

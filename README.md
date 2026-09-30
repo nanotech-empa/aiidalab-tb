@@ -4,8 +4,26 @@ Small AiiDAlab app for building pi-only tight-binding models from uploaded or se
 
 The app keeps carbon atoms, identifies neighbor shells, plots finite-system levels or 1D band structures, and can run a simple collinear mean-field Hubbard calculation.
 
+The main controls are grouped by task:
 
-Use the **Model periodicity** checkboxes to choose periodicity along cell vectors
+- **Model & SCF:** signed hoppings, U, periodicity, neighbor detection, Hubbard
+  convergence and shared k-point sampling. **Calculate & show bands** runs the
+  current model and opens the band tab. Neighbor tolerances and detailed solver
+  conventions are available in expandable sections.
+- **Bands / Levels:** energy limits, energy reference, spin channels and figure
+  dimensions. Compact width and height inputs sit beside **Plot bands**.
+- **Orbitals & spin:** band/k-point selection, signed amplitude, isovalues and
+  the shared circle-size control, next to a separate real-space plot.
+- **Neighbors:** shell-visibility checkboxes and the neighbor plot together.
+  These controls apply only to the original model's geometric shells.
+
+Switching tabs does not run a calculation. Band and real-space outputs are
+retained separately; changing the model or SCF settings clears stale results.
+Wannier post-processing stays below these tabs and becomes available after
+bands have been calculated. Fields use aligned labels and responsive grids.
+
+
+Use the **Periodic cell vectors** checkboxes in **Model & SCF** to choose periodicity along cell vectors
 **a**, **b**, and **c**. They default to the PBC flags of each uploaded or selected
 geometry. For a ribbon periodic only along the first cell vector, keep **a**
 checked and uncheck **b** and **c** (`T F F`). Uncheck all three for a finite
@@ -60,28 +78,46 @@ and their unused periodic-image atoms are omitted from the picture and legend;
 the view limits stay fixed to make comparisons easy. The table continues to list
 all model shells. Selections affect only the diagnostic display.
 
-Before Wannierization, **Orbital weight (%)** and **Spin weight (%)** also
-control the real-space plots (both default to **75%**). Orbital selection uses
-|c|²; spin-density selection uses |n_up − n_down|, preserving the red/blue sign.
-The percentage for each plotted spin component is relative to that component's
-weight; zero weight is shown explicitly. Grey dots retain the carbon geometry.
-Circle area is proportional to the displayed weight. Changing these controls
-redraws the existing matching plot from cached arrays without rerunning SCF.
+Before Wannierization, **Orbital isovalue (%)** and **Spin isovalue (%)**
+(default **25%**) are thresholds relative to the peak atomic weight: keep sites
+with |c|² ≥ 0.25 × max(|c|²) for orbitals or |n_up − n_down| ≥ 0.25 × its maximum
+for spin density. The signed red/blue spin colors are preserved. Zero percent
+shows all nonzero sites; 100% shows only the peak and any equal-weight sites.
+These percentages are **not cumulative weight targets**. Titles separately
+report the actual fraction of total weight visible. For spinful orbital plots,
+each component uses its own peak; zero components are shown explicitly.
 
-The **SCF Δn** input controls Hubbard self-consistency (default **1e-5**).
+**Maximum circle diameter (× carbon)** controls the largest filled-circle diameter
+relative to a grey carbon marker, independently of the isovalue. The default
+**2** means twice the carbon diameter (four times its area). Circle area
+remains proportional to atomic weight. This control is synchronized between the
+main section and Wannier post-processing and applies to spin density, original
+orbitals, Wannier orbitals and their structure overlays. Grey geometry markers
+and Wannier-center markers keep their own sizes. Both isovalue and diameter
+changes redraw cached results without rerunning SCF or localization.
+
+The **Occupation threshold Δn** input controls Hubbard self-consistency (default **1e-5**).
 Convergence requires the largest change in any site's spin-resolved occupation
 **after mixing** to be below this threshold. It is dimensionless, not an energy
 tolerance. Both finite and periodic solvers receive this setting; changing it
 invalidates the cached solution. Results report the achieved change, requested
 threshold and iteration count. A stopped, unconverged calculation is prominently
-marked provisional. **SCF max steps**, beside the threshold, controls the
+marked provisional. **Maximum SCF steps**, beside the threshold, controls the
 iteration limit (default **200**); increase it when the threshold is not reached.
 Changing either control clears the cached Hubbard and Wannier results. Click
 **Plot bands** to rerun self-consistency before Wannierization. Lower thresholds
 are stricter and may require more iterations. Mixing remains 0.3. These Hubbard
 controls are separate from the localization controls in Wannier post-processing.
 
-**Energy zero** defaults to **E − U/2 (neutral Hubbard)** when U is entered;
+The SCF progress bar updates after the first iteration, at each 10% milestone,
+and when the solver finishes. It shows steps used out of the maximum and the
+latest maximum Δn alongside the target. Percentage measures the iteration
+budget used, not proximity to convergence: an early-converged run turns green
+at its actual percentage. Exhausting the limit without convergence is marked
+in yellow. The same status appears in Bands and Orbitals & spin; cached plots
+do not rerun SCF, and changing model settings clears the old status.
+
+**Energy reference** defaults to **E − U/2 (neutral Hubbard)** when U is entered;
 for U = 3.24 eV the displayed energies are shifted down by 1.62 eV. The raw
 Hamiltonian uses onsite terms `U*n_down` and `U*n_up`. This display shift applies
 to bands, finite levels and printed orbital energies; it does not change the
@@ -97,9 +133,9 @@ both spins. Both spin channels are plotted. Initial moments are random with
 seed 123 (the historical internal name `afm_random` does not mean a staggered
 sublattice initialization). Different initial moments can yield different
 self-consistent magnetic solutions; convergence alone does not establish the
-ground state. These Hubbard settings are shown beside the convergence control.
+ground state. These Hubbard settings are listed in **Occupations and solver conventions**.
 
-The app's **dist tol** defaults to **0.1 Å**, which includes all 140 first-neighbor
+The app's **Bond tolerance (Å)** in **Neighbor detection** defaults to **0.1 Å**, which includes all 140 first-neighbor
 bonds in the C104H32 geometry used for the band audit. Shell membership is still
 selected by distance from each detected shell's minimum distance; inspect the
 neighbor diagnostic for other geometries, particularly distorted higher shells.
@@ -138,14 +174,13 @@ accurate band reconstruction alone is not treated as proof of convergence.
   its own **Show orbitals** selector for all orbitals or one selected orbital. Circle area represents atomic-basis weight and
   color represents phase in the same gauge as the hopping matrices and export. These are coefficients in the atomic
   pz basis, not reconstructed DFT radial wavefunctions.
-- **Orbital weight (%)** (default **75%**): display the largest atomic |c|²
-  contributions until at least the requested fraction of the full orbital norm
-  is reached. Equal weights at the boundary are included together, so the
-  displayed fraction can exceed the target. The selection uses all computed
+- **Orbital isovalue (%)** (default **25%**): display atomic |c|² at or above
+  the requested percentage of the global peak. The peak uses all computed
   cells before clipping to **Show ± cells**; titles report the actual visible
-  fraction and selected weight outside the view. Applies to both orbital tabs
-  and the overlay. Coefficients are not renormalized or truncated in the model
-  or download.
+  weight and selected weight outside the view. Applies to the orbital plots
+  and the overlay. **Max circle size (× C)** separately controls marker
+  size, shared with the original orbital and spin-density plots. Coefficients
+  are not renormalized or truncated in the model or download.
 - **Log hopping colors**, inside **Simplified model**: optional logarithmic
   coloring. Real hoppings use a symmetric signed log scale (blue negative,
   red positive), linear below the smallest displayed nonzero |t| (with a floor
@@ -158,7 +193,7 @@ accurate band reconstruction alone is not treated as proof of convergence.
 - **Show ± cells:** restrict the schematic display, not the retained Hamiltonian.
 - **Show spin / Compare both spins in bands:** inspect spin-up and spin-down
   independently or compare both band structures. Each spin channel has its own
-  Wannier orbitals and hoppings. The main band plot also has **Plot spin:
+  Wannier orbitals and hoppings. The main band plot also has **Spin channels:
   Up / Down / Both**, obtained by diagonalizing the collinear spin blocks rather
   than assigning alternating or degenerate eigenstates to spins.
 - **Download:** ZIP with full and simplified hopping matrices, Wannier

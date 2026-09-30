@@ -23,7 +23,14 @@ from .model import (
 )
 from .neighbors import SHELL_COLORS, neighbor_summary, plot_neighbors
 from .wannier_widgets import WannierPanel
-from .visualization import cumulative_weight_mask, weight_percent
+from .visualization import (
+    CARBON_MARKER_AREA,
+    DEFAULT_CIRCLE_SCALE,
+    DEFAULT_ISOVALUE,
+    circle_areas,
+    relative_weight_mask,
+    weight_percent,
+)
 
 
 class CompactFloatInput(ipw.HBox):
@@ -82,6 +89,34 @@ def make_structure_selector():
         storable=True,
         node_class="StructureData",
     )
+
+
+def control_field(control, label):
+    """A label above a full-width input keeps rows aligned at narrow widths."""
+    if isinstance(control, CompactFloatInput):
+        control.text.description = ""
+    else:
+        control.description = ""
+    control.layout.width = "100%"
+    control.layout.min_width = "0"
+    field = ipw.VBox([ipw.Label(label), control], layout=ipw.Layout(width="100%", min_width="0"))
+    field.add_class("tb-control-field")
+    return field
+
+
+def control_grid(*fields, minimum=180):
+    return ipw.GridBox(fields, layout=ipw.Layout(
+        width="100%", grid_template_columns=f"repeat(auto-fit, minmax({minimum}px, 1fr))",
+        grid_gap="10px 16px", align_items="flex-start",
+    ))
+
+
+def control_section(title, *children):
+    section = ipw.VBox([ipw.HTML(f"<b>{escape(title)}</b>"), *children], layout=ipw.Layout(
+        width="100%", min_width="0", padding="14px", border="1px solid #dce2e8", grid_gap="10px",
+    ))
+    section.add_class("tb-control-section")
+    return section
 
 
 class TightBindingApp(ipw.VBox):
@@ -183,14 +218,20 @@ class TightBindingApp(ipw.VBox):
         self._real_space_plot = None
         weight_style = {"description_width": "initial"}
         self.orbital_weight = ipw.BoundedFloatText(
-            value=75, min=1, max=100, step=1, description="Orbital weight (%)",
-            tooltip="Largest atomic |c|² contributions, cumulatively; affects visualization only.",
+            value=DEFAULT_ISOVALUE, min=0, max=100, step=1, description="Orbital isovalue (%)",
+            tooltip="Show atomic |c|² at or above this percentage of the peak orbital weight.",
             style=weight_style, layout=ipw.Layout(width="245px"),
         )
         self.spin_weight = ipw.BoundedFloatText(
-            value=75, min=1, max=100, step=1, description="Spin weight (%)",
-            tooltip="Largest |n_up − n_down| contributions, cumulatively; signed spin colors are preserved.",
+            value=DEFAULT_ISOVALUE, min=0, max=100, step=1, description="Spin isovalue (%)",
+            tooltip="Show |n_up − n_down| at or above this percentage of the peak magnitude; preserve the sign colors.",
             style=weight_style, layout=ipw.Layout(width="245px"),
+        )
+        self.circle_size = ipw.BoundedFloatText(
+            value=DEFAULT_CIRCLE_SCALE, min=0.1, max=10, step=0.1,
+            description="Max circle size (× C)",
+            tooltip="Maximum orbital/spin circle diameter relative to a grey carbon marker; 2 means twice the diameter. Shared across plots.",
+            style=weight_style, layout=ipw.Layout(width="275px"),
         )
         self.energy_min = ipw.FloatText(
             value=-4.0,
@@ -230,14 +271,35 @@ class TightBindingApp(ipw.VBox):
         self.btn_spin = ipw.Button(description="Plot spin density")
         self.btn_orbital = ipw.Button(description="Plot orbital")
         self.btn_neighbors = ipw.Button(description="Plot neighbors")
+        self.btn_calculate = ipw.Button(description="Calculate & show bands", button_style="primary", icon="play")
+        self.btn_calculate.on_click(self._on_plot_bands)
+        for button in (self.btn_bands, self.btn_orbital, self.btn_spin, self.btn_neighbors):
+            button.button_style = "primary"
+            button.layout.width = "190px"
+            button.layout.height = "34px"
+        self.btn_calculate.layout = ipw.Layout(width="245px", height="36px")
         self.btn_neighbors.on_click(self._on_plot_neighbors)
         self.btn_bands.on_click(self._on_plot_bands)
         self.btn_spin.on_click(self._on_plot_spin)
         self.btn_orbital.on_click(self._on_plot_orbital)
         self.u_text.observe(self._update_spin_button, names="value")
 
+        self.scf_progress = ipw.IntProgress(
+            value=0, min=0, max=self.scf_max_iter.value, description="SCF 0%",
+            bar_style="info", style={"description_width": "80px"},
+            layout=ipw.Layout(width="360px", max_width="100%"),
+        )
+        self.scf_progress_text = ipw.HTML()
+        self.scf_progress_panel = ipw.VBox(
+            [self.scf_progress, self.scf_progress_text],
+            layout=ipw.Layout(display="none"),
+        )
+        self._scf_progress_bucket = -1
+        self._scf_progress_tolerance = self.scf_tol.value
+
         self.info_out = ipw.Output()
         self.plot_out = ipw.Output()
+        self.real_space_out = ipw.Output()
         self.neighbor_out = ipw.Output()
         self._neighbor_tb = None
         self.neighbor_shell_checkboxes = {}
@@ -255,52 +317,26 @@ class TightBindingApp(ipw.VBox):
         }
 
         self.wannier_panel = WannierPanel(self._wannier_inputs)
+        self._circle_size_link = tl.link((self.circle_size, "value"), (self.wannier_panel.circle_size, "value"))
         self.wannier_section = ipw.Accordion(children=[self.wannier_panel], selected_index=None)
         self.wannier_section.set_title(0, "Wannier post-processing — plot bands first")
+        self._build_control_tabs()
         super().__init__(
             children=[
-                ipw.HTML("<h2>PythTB nanographene tight-binding</h2>"),
+                ipw.HTML("""<style>
+                    .tb-app .tb-control-field > .widget-label {font-weight: 500; margin-bottom: 2px;}
+                    .tb-app .tb-control-section {border-radius: 6px; box-sizing: border-box;}
+                    .tb-app .tb-control-field .widget-inline-hbox {margin: 0;}
+                    .tb-app .p-TabBar-tab {min-width: 110px;}
+                </style><h2>PythTB nanographene tight-binding</h2>"""),
                 self.structure_selector,
-                ipw.HBox([ipw.Label("Model periodicity:"), *self.pbc_checkboxes]),
-                ipw.HTML(
-                    "<small>Checked = periodic along that cell vector. "
-                    "Defaults to the input geometry.</small>"
-                ),
                 self.info_out,
-                ipw.HBox(
-                    [self.t_text, self.u_text, self.k_path, self.n_kpts, self.k_spacing],
-                    layout=ipw.Layout(flex_flow="row wrap"),
-                ),
-                self.sampling_info,
-                ipw.HBox([self.shell_tol, self.dist_tol, self.band_index, self.k_index]),
-                ipw.HBox([self.scf_tol, self.scf_max_iter], layout=ipw.Layout(flex_flow="row wrap")),
-                self.hubbard_info,
-                ipw.HBox(
-                    [
-                        ipw.Label("Band / level plot:"),
-                        self.energy_min,
-                        self.energy_max,
-                        self.energy_reference,
-                        self.band_spin,
-                        self.plot_width,
-                        self.plot_height,
-                    ],
-                    layout=ipw.Layout(flex_flow="row wrap"),
-                ),
-                ipw.HBox([self.orbital_weight, self.spin_weight], layout=ipw.Layout(flex_flow="row wrap")),
-                ipw.HTML("<small>Real-space plots: cumulative |c|² for orbitals; cumulative |n↑ − n↓| for spin density. "
-                         "Grey atoms show the structure; tied weights are kept together. Display only.</small>"),
-                ipw.HBox(
-                    [self.signed, self.btn_bands, self.btn_spin, self.btn_orbital, self.btn_neighbors],
-                    layout=ipw.Layout(flex_flow="row wrap"),
-                ),
-                self.plot_out,
+                self.mfh_tabs,
                 self.wannier_section,
-                self.neighbor_shell_controls,
-                self.neighbor_out,
             ],
-            layout=ipw.Layout(width="100%", overflow="visible"),
+            layout=ipw.Layout(width="100%", overflow="visible", grid_gap="12px"),
         )
+        self.add_class("tb-app")
         self.structure_selector.observe(self._on_structure_change, names="structure")
         for control in (self.k_spacing, self.n_kpts, self.k_path):
             control.observe(self._on_k_sampling_change, names="value")
@@ -308,12 +344,113 @@ class TightBindingApp(ipw.VBox):
             control.observe(self._on_connectivity_change, names="value")
         for control in (self.scf_tol, self.scf_max_iter):
             control.observe(self._on_scf_settings_change, names="value")
-        for control in (self.orbital_weight, self.spin_weight):
+        for control in (self.orbital_weight, self.spin_weight, self.circle_size):
             control.observe(self._on_real_space_weight_change, names="value")
-        self.u_text.observe(self._invalidate_wannier, names="value")
+        self.u_text.observe(self._on_scf_settings_change, names="value")
         self.energy_reference.observe(self._invalidate_wannier, names="value")
         self._sync_neighbor_shell_controls()
         self._on_structure_change({"new": self.structure_selector.structure})
+
+    def _build_control_tabs(self):
+        self.t_text.tooltip = "Signed hopping matrix elements in eV, ordered by neighbor shell; e.g. -2.7, 0, -0.27."
+        self.shell_tol.tooltip = "Distance tolerance used to identify separate neighbor shells."
+        self.dist_tol.tooltip = "Maximum deviation from a shell distance when assigning its bonds."
+        self.band_index.tooltip = "Zero-based eigenstate index for the orbital plot."
+        self.k_index.tooltip = "Zero-based point index on the last calculated band path."
+        self.signed.layout = ipw.Layout(width="auto")
+        self.signed.description = "Show signed amplitude (Γ or finite system)"
+
+        self.connectivity_settings = ipw.Accordion(children=[ipw.VBox([
+            control_grid(control_field(self.shell_tol, "Shell tolerance (Å)"),
+                         control_field(self.dist_tol, "Bond tolerance (Å)")),
+            ipw.HTML("<small>Use the Neighbors tab to inspect the bonds assigned to each shell.</small>"),
+        ])], selected_index=None)
+        self.connectivity_settings.set_title(0, "Neighbor detection")
+        self.hamiltonian_controls = control_section(
+            "Hamiltonian",
+            control_grid(control_field(self.t_text, "Hoppings t₁, t₂, … (eV)"),
+                         control_field(self.u_text, "Hubbard U (eV)")),
+            ipw.HTML("<small>Hoppings include their sign. Leave U empty for standard tight binding.</small>"),
+            ipw.HBox([ipw.Label("Periodic cell vectors"), *self.pbc_checkboxes],
+                     layout=ipw.Layout(flex_flow="row wrap", align_items="center")),
+            ipw.HTML("<small>Periodicity initially follows the uploaded geometry.</small>"),
+            self.connectivity_settings,
+        )
+        self.hubbard_details = ipw.Accordion(children=[self.hubbard_info], selected_index=None)
+        self.hubbard_details.set_title(0, "Occupations and solver conventions")
+        self.scf_controls = control_section(
+            "Hubbard convergence",
+            control_grid(control_field(self.scf_tol, "Occupation threshold Δn"),
+                         control_field(self.scf_max_iter, "Maximum SCF steps")),
+            ipw.HTML("<small>Enabled when U is specified. Smaller Δn requires stricter convergence.</small>"),
+            self.hubbard_details,
+        )
+        self.sampling_details = ipw.HTML(
+            "<small>Δk is the mean spacing along the selected band path, including endpoints. "
+            "Changing Δk updates the point count, and vice versa. The count also sets the full-BZ "
+            "Hubbard mesh, which excludes the repeated endpoint. The point count is rounded and "
+            "limited to 5000; every path node is included.</small>"
+        )
+        sampling_help = ipw.Accordion(children=[self.sampling_details], selected_index=None)
+        sampling_help.set_title(0, "How path sampling and SCF sampling are related")
+        self.sampling_controls = control_section(
+            "Path and k-point sampling",
+            control_grid(control_field(self.k_path, "Band path"),
+                         control_field(self.n_kpts, "Number of k points"),
+                         control_field(self.k_spacing, "Mean spacing Δk (Å⁻¹)")),
+            self.sampling_info, sampling_help,
+        )
+        self.model_tab = ipw.VBox([
+            control_grid(self.hamiltonian_controls, self.scf_controls, minimum=320),
+            self.sampling_controls, self.btn_calculate,
+        ], layout=ipw.Layout(grid_gap="14px", padding="14px"))
+
+        for control in (self.plot_width, self.plot_height):
+            control.layout.width = "145px"
+            control.style.description_width = "initial"
+        self.band_plot_toolbar = ipw.HBox(
+            [self.btn_bands, self.plot_width, self.plot_height],
+            layout=ipw.Layout(flex_flow="row wrap", align_items="center", grid_gap="10px"),
+        )
+        self.bands_tab = ipw.VBox([
+            control_grid(control_field(self.energy_min, "Minimum energy (eV)"),
+                         control_field(self.energy_max, "Maximum energy (eV)"),
+                         control_field(self.energy_reference, "Energy reference"),
+                         control_field(self.band_spin, "Spin channels"), minimum=220),
+            ipw.HTML("<small>Path, sampling and Hubbard settings are in Model &amp; SCF. "
+                     "Plot bands also calculates a new solution when those settings change.</small>"),
+            self.band_plot_toolbar, self.scf_progress_panel, self.plot_out,
+        ], layout=ipw.Layout(grid_gap="12px", padding="14px"))
+
+        self.orbital_controls = control_section(
+            "Orbital",
+            control_grid(control_field(self.band_index, "Band / level index"),
+                         control_field(self.k_index, "k-point index"),
+                         control_field(self.orbital_weight, "Orbital isovalue (%)")),
+            self.signed, self.btn_orbital,
+        )
+        self.spin_controls = control_section(
+            "Spin density",
+            control_field(self.spin_weight, "Spin isovalue (%)"),
+            ipw.HTML("<small>Requires a Hubbard calculation. Red and blue indicate opposite signs of n↑ − n↓.</small>"),
+            self.btn_spin,
+        )
+        self.real_space_tab = ipw.VBox([
+            control_grid(self.orbital_controls, self.spin_controls, minimum=320),
+            control_grid(control_field(self.circle_size, "Maximum circle diameter (× carbon)"),
+                         ipw.HTML("<small>Isovalues are percentages of the peak atomic weight. "
+                                  "Size 2 means twice the carbon-marker diameter and is shared with Wannier plots.</small>")),
+            self.scf_progress_panel, self.real_space_out,
+        ], layout=ipw.Layout(grid_gap="14px", padding="14px"))
+        self.neighbors_tab = ipw.VBox([
+            ipw.HTML("<small>Inspect the bonds used by the Hamiltonian. Shell visibility changes only this plot; "
+                     "hoppings and neighbor tolerances are set in Model &amp; SCF.</small>"),
+            self.neighbor_shell_controls, self.btn_neighbors, self.neighbor_out,
+        ], layout=ipw.Layout(grid_gap="12px", padding="14px"))
+        self.mfh_tabs = ipw.Tab(children=[self.model_tab, self.bands_tab, self.real_space_tab, self.neighbors_tab])
+        for i, title in enumerate(["Model & SCF", "Bands", "Orbitals & spin", "Neighbors"]):
+            self.mfh_tabs.set_title(i, title)
+        self.mfh_tabs.selected_index = 0
 
     def _current_atoms(self):
         """Apply model PBC to a copy, preserving the imported structure."""
@@ -339,7 +476,7 @@ class TightBindingApp(ipw.VBox):
             "<small>Half filling (one electron per C); "
             + ("equal total ↑/↓ populations; " if dim == 1 else "lowest-energy occupations; ")
             + f"random initial moments (seed 123); mixing 0.3; maximum {self.scf_max_iter.value} iterations. "
-            "Δn is the maximum occupation change after mixing. Use Plot spin to select up, down or both.</small>"
+            "Δn is the maximum occupation change after mixing. Select up, down or both under Spin channels in the band plot.</small>"
             if hubbard else ""
         )
 
@@ -364,6 +501,9 @@ class TightBindingApp(ipw.VBox):
         self.btn_neighbors.disabled = atoms is None
         for checkbox in self.neighbor_shell_checkboxes.values():
             checkbox.disabled = atoms is None
+        self.btn_calculate.disabled = atoms is None or dim > 1
+        self.btn_calculate.description = "Calculate & show levels" if finite else "Calculate & show bands"
+        self.mfh_tabs.set_title(1, "Levels" if finite else "Bands")
         self.btn_bands.disabled = dim > 1
         self.btn_orbital.disabled = dim > 1
         self._update_spin_button()
@@ -453,11 +593,8 @@ class TightBindingApp(ipw.VBox):
                 count = int(np.floor(requested + 0.5)) + 1
                 self.n_kpts.value = max(self.n_kpts.min, min(self.n_kpts.max, count))
             self.sampling_info.value = (
-                "<small>Δk is the mean reciprocal-space spacing; endpoints included. "
-                f"BZ length: {bz_length:.5g} Å⁻¹; path: {path_length:.5g} Å⁻¹; "
-                f"mean spacing: {path_length / (self.n_kpts.value - 1):.5g} Å⁻¹. "
-                f"Count is rounded and limited to {self.n_kpts.min}–{self.n_kpts.max} "
-                "to include every path node. Also used for Hubbard sampling.</small>"
+                f"<small>BZ length: {bz_length:.5g} Å⁻¹ · Path length: {path_length:.5g} Å⁻¹ · "
+                f"Actual Δk: {path_length / (self.n_kpts.value - 1):.5g} Å⁻¹</small>"
             )
         except ValueError as exc:
             self._sampling_error = str(exc)
@@ -466,6 +603,10 @@ class TightBindingApp(ipw.VBox):
             self._syncing_k_sampling = False
 
     def _reset_solution(self, clear_plot=False):
+        self.scf_progress_panel.layout.display = "none"
+        self.scf_progress.value = 0
+        self.scf_progress.description = "SCF 0%"
+        self.scf_progress_text.value = ""
         self._real_space_plot = None
         self.wannier_panel.invalidate()
         self.wannier_panel.set_available(False)
@@ -485,8 +626,8 @@ class TightBindingApp(ipw.VBox):
         self.k_index.max = 0
         self.k_index.value = 0
         if clear_plot:
-            with self.plot_out:
-                clear_output()
+            self.plot_out.clear_output()
+            self.real_space_out.clear_output()
 
     def _reset_run_controls(self):
         self.band_index.value = 0
@@ -559,6 +700,7 @@ class TightBindingApp(ipw.VBox):
             self._draw_neighbors()
 
     def _on_plot_neighbors(self, _):
+        self.mfh_tabs.selected_index = 3
         try:
             self._neighbor_tb = self._build_tb()
         except Exception as exc:
@@ -583,6 +725,34 @@ class TightBindingApp(ipw.VBox):
             except Exception as exc:
                 print(f"Could not plot neighbors: {exc}")
 
+    def _show_scf_progress(self, iteration, density_change, status, style="info"):
+        limit = self.scf_progress.max
+        percent = 100 * iteration // limit
+        self._scf_progress_residual = density_change
+        self.scf_progress.value = iteration
+        self.scf_progress.description = f"SCF {percent}%"
+        self.scf_progress.bar_style = style
+        residual = "pending" if density_change is None else f"{density_change:.3e}"
+        self.scf_progress_text.value = (
+            f"<small><b>{status}</b> · {iteration}/{limit} steps ({percent}% of limit) · "
+            f"max Δn = {residual} · target &lt; {self._scf_progress_tolerance:.3e}</small>"
+        )
+
+    def _start_scf_progress(self):
+        self.scf_progress.value = 0
+        self.scf_progress.max = int(self.scf_max_iter.value)
+        self._scf_progress_tolerance = float(self.scf_tol.value)
+        self._scf_progress_bucket = -1
+        self._show_scf_progress(0, None, "Starting SCF")
+        self.scf_progress_panel.layout.display = ""
+
+    def _on_scf_progress(self, iteration, density_change):
+        # Send small widget updates at 10% milestones, plus the first step.
+        bucket = 10 * iteration // self.scf_progress.max
+        if bucket > self._scf_progress_bucket or iteration == 1:
+            self._scf_progress_bucket = bucket
+            self._show_scf_progress(iteration, density_change, "SCF running")
+
     def _ensure_solution(self):
         atoms = self._current_atoms()
         if atoms is None:
@@ -603,20 +773,33 @@ class TightBindingApp(ipw.VBox):
             model = tb.build_model(spinful=False)
             mf = None
         else:
-            if tb.periodic:
-                mf = solve_hubbard_mean_field_periodic(
-                    tb,
-                    U=U,
-                    nk1=int(self.n_kpts.value),
-                    filling="half",
-                    tol=float(self.scf_tol.value),
-                    max_iter=int(self.scf_max_iter.value),
-                )
-            else:
-                mf = tb.solve_hubbard_mean_field(
-                    U=U, filling="half", tol=float(self.scf_tol.value),
-                    max_iter=int(self.scf_max_iter.value),
-                )
+            self._start_scf_progress()
+            try:
+                if tb.periodic:
+                    mf = solve_hubbard_mean_field_periodic(
+                        tb,
+                        U=U,
+                        nk1=int(self.n_kpts.value),
+                        filling="half",
+                        tol=float(self.scf_tol.value),
+                        max_iter=int(self.scf_max_iter.value),
+                        progress_callback=self._on_scf_progress,
+                    )
+                else:
+                    mf = tb.solve_hubbard_mean_field(
+                        U=U, filling="half", tol=float(self.scf_tol.value),
+                        max_iter=int(self.scf_max_iter.value),
+                        progress_callback=self._on_scf_progress,
+                    )
+            except (Exception, KeyboardInterrupt):
+                self._show_scf_progress(self.scf_progress.value, self._scf_progress_residual,
+                                        "SCF interrupted", "danger")
+                raise
+            self._show_scf_progress(
+                mf.n_iter, mf.density_change,
+                "Converged" if mf.converged else "Not converged — iteration limit reached",
+                "success" if mf.converged else "warning",
+            )
             model = tb.build_model(spinful=True, n_up=mf.n_up, n_dn=mf.n_dn, U=U)
 
         self._state.update({"signature": signature, "tb": tb, "model": model, "mf": mf})
@@ -684,7 +867,7 @@ class TightBindingApp(ipw.VBox):
         return channels
 
     def _on_plot_bands(self, _):
-        self._real_space_plot = None
+        self.mfh_tabs.selected_index = 1
         with self.plot_out:
             clear_output()
             try:
@@ -751,8 +934,9 @@ class TightBindingApp(ipw.VBox):
                 print(f"Could not plot bands / levels: {exc}")
 
     def _on_plot_spin(self, _):
+        self.mfh_tabs.selected_index = 2
         self._real_space_plot = None
-        with self.plot_out:
+        with self.real_space_out:
             clear_output()
             try:
                 U = self._current_u()
@@ -763,15 +947,16 @@ class TightBindingApp(ipw.VBox):
                     raise ValueError("No mean-field result available.")
                 self._print_mf_summary(mf)
                 plot_site_values(tb.atoms, mf.spin_density, title="Spin density", mode="spin",
-                                 percent=self.spin_weight.value)
+                                 percent=self.spin_weight.value, circle_scale=self.circle_size.value)
                 self._real_space_plot = {"kind": "spin", "signature": self._make_signature(),
                                          "atoms": tb.atoms.copy(), "values": mf.spin_density.copy()}
             except Exception as exc:
                 print(f"Could not plot spin density: {exc}")
 
     def _on_plot_orbital(self, _):
+        self.mfh_tabs.selected_index = 2
         self._real_space_plot = None
-        with self.plot_out:
+        with self.real_space_out:
             clear_output()
             try:
                 tb, model, mf = self._ensure_solution()
@@ -802,6 +987,7 @@ class TightBindingApp(ipw.VBox):
                     spinful=spinful,
                     signed=bool(self.signed.value),
                     percent=self.orbital_weight.value,
+                    circle_scale=self.circle_size.value,
                     is_gamma=(dim_k == 0)
                     or (k_vec is not None and np.linalg.norm(k_vec) < 1e-12),
                 )
@@ -824,18 +1010,18 @@ class TightBindingApp(ipw.VBox):
         if cached is None or cached["signature"] != self._make_signature():
             return
         expected = self.spin_weight if cached["kind"] == "spin" else self.orbital_weight
-        if change["owner"] is not expected:
+        if change["owner"] is not expected and change["owner"] is not self.circle_size:
             return
-        with self.plot_out:
+        with self.real_space_out:
             clear_output(wait=True)
             self._print_mf_summary(self._state["mf"])
             if cached["kind"] == "spin":
                 plot_site_values(cached["atoms"], cached["values"], title="Spin density", mode="spin",
-                                 percent=self.spin_weight.value)
+                                 percent=self.spin_weight.value, circle_scale=self.circle_size.value)
             else:
                 plot_orbital(**{key: cached[key] for key in
                                ("atoms", "psi", "band_index", "spinful", "signed", "is_gamma")},
-                             percent=self.orbital_weight.value)
+                             percent=self.orbital_weight.value, circle_scale=self.circle_size.value)
 
     @staticmethod
     def _print_mf_summary(mf):
@@ -909,30 +1095,30 @@ def structure_digest(atoms):
     return hasher.hexdigest()
 
 
-def site_scatter(ax, xy, weights, colors, scale=1400.0, edgecolor="k", alpha=0.85):
+def site_scatter(ax, xy, weights, colors, circle_scale=DEFAULT_CIRCLE_SCALE, edgecolor="k", alpha=0.85):
     weights = np.asarray(weights, dtype=float)
-    maximum = weights.max() if weights.size and np.any(weights > 0) else 1.0
-    return ax.scatter(xy[:, 0], xy[:, 1], s=scale * weights / maximum, c=colors,
+    return ax.scatter(xy[:, 0], xy[:, 1], s=circle_areas(weights, circle_scale), c=colors,
                       edgecolors=edgecolor, linewidths=0.6, alpha=alpha, zorder=2)
 
 
-def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=75.0, weights=None):
+def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=DEFAULT_ISOVALUE, weights=None,
+                     circle_scale=DEFAULT_CIRCLE_SCALE):
     carbon_indices = [i for i, symbol in enumerate(atoms.get_chemical_symbols()) if symbol == "C"]
     xy, axes = project_positions_to_2d(atoms.get_positions()[carbon_indices])
     values = np.atleast_1d(np.asarray(values, dtype=float))
     if weights is None:
         weights = np.abs(values) if mode == "spin" else np.abs(values) ** 2
     weights = np.asarray(weights, dtype=float)
-    active = cumulative_weight_mask(weights, percent)
+    active = relative_weight_mask(weights, percent)
     visible = weight_percent(weights, active)
     fig, ax = plt.subplots(figsize=(6, 4))
-    suffix = f" · target {percent:g}% · shown {visible:.2f}%"
+    suffix = f" · isovalue {percent:g}% of peak · shown weight {visible:.2f}%"
     if not np.any(weights):
         suffix += " (zero weight)"
     ax.set_title(title + "\n" + suffix.lstrip(" ·"), fontsize=10)
-    ax.scatter(xy[:, 0], xy[:, 1], c=".8", s=10, zorder=1)
+    ax.scatter(xy[:, 0], xy[:, 1], c=".8", s=CARBON_MARKER_AREA, zorder=1)
     colors = np.where(values >= 0, "red", "blue") if mode in {"spin", "signed"} else np.full(len(values), "black")
-    site_scatter(ax, xy[active], weights[active], colors[active])
+    site_scatter(ax, xy[active], weights[active], colors[active], circle_scale=circle_scale)
     ax.set_aspect("equal")
     ax.set_xlabel(f"Cartesian axis {axes[0]} (Å)")
     ax.set_ylabel(f"Cartesian axis {axes[1]} (Å)")
@@ -941,7 +1127,8 @@ def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=
     return fig
 
 
-def plot_orbital(atoms, psi, band_index: int, spinful: bool, signed: bool, is_gamma: bool, percent=75.0):
+def plot_orbital(atoms, psi, band_index: int, spinful: bool, signed: bool, is_gamma: bool, percent=DEFAULT_ISOVALUE,
+                 circle_scale=DEFAULT_CIRCLE_SCALE):
     if signed and not is_gamma:
         raise ValueError("Signed orbital view is only enabled for isolated systems or at Gamma.")
     psi = np.asarray(psi)
@@ -958,7 +1145,7 @@ def plot_orbital(atoms, psi, band_index: int, spinful: bool, signed: bool, is_ga
             atoms, np.real(coefficients) if signed else np.abs(coefficients),
             title=f"Orbital {band_index}{name}" + (" (signed amplitude)" if signed else ""),
             mode="signed" if signed else "unsigned", percent=percent,
-            weights=np.abs(coefficients) ** 2,
+            weights=np.abs(coefficients) ** 2, circle_scale=circle_scale,
         )
 
 

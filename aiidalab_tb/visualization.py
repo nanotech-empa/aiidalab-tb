@@ -1,32 +1,50 @@
-"""Display-only selection of sites by cumulative nonnegative weight."""
+"""Display-only isovalue filtering and sizing of atom-centered circles."""
 import numpy as np
 
 
-def cumulative_weight_mask(weights, percent=75.0):
-    """Keep largest weights until the target is reached, including boundary ties.
+DEFAULT_ISOVALUE = 25.0
 
-    Selection is performed on the full input, before any viewport clipping.
-    Values are never changed or renormalized. Zero total weight selects no sites.
+
+def relative_weight_mask(weights, percent=DEFAULT_ISOVALUE):
+    """Show nonzero weights at or above a percentage of the global peak.
+
+    This is a relative isovalue, not an integrated-weight target. Apply it to
+    the complete orbital before clipping its periodic cells to the viewport.
     """
     weights = np.asarray(weights, dtype=float)
-    if not np.isfinite(percent) or not 0 < percent <= 100:
-        raise ValueError("Displayed weight must be in (0, 100] percent.")
+    if not np.isfinite(percent) or not 0 <= percent <= 100:
+        raise ValueError("Relative isovalue must be in [0, 100] percent.")
     if not np.all(np.isfinite(weights)) or np.any(weights < 0):
         raise ValueError("Display weights must be finite and nonnegative.")
     if not weights.size or not np.any(weights > 0):
         return np.zeros(weights.shape, dtype=bool)
-    if percent == 100:
-        return weights > 0
-    # Scale first to avoid overflow/underflow in the cumulative sum.
-    scaled = weights / weights.max()
-    ordered = np.sort(scaled.ravel())[::-1]
-    total = ordered.sum()
-    index = min(np.searchsorted(np.cumsum(ordered), total * percent / 100), len(ordered) - 1)
-    boundary = ordered[index]
-    return (scaled > 0) & (scaled >= boundary * (1 - 1e-12))
+    cutoff = weights.max() * (percent / 100)
+    # Include numerically equal weights at the boundary together.
+    return (weights > 0) & (weights >= cutoff * (1 - 1e-12))
 
 
 def weight_percent(weights, mask):
     weights = np.asarray(weights, dtype=float)
     total = weights.sum()
     return 100.0 * weights[mask].sum() / total if total > 0 else 0.0
+
+
+CARBON_MARKER_AREA = 10.0
+DEFAULT_CIRCLE_SCALE = 2.0
+
+
+def circle_areas(weights, scale=DEFAULT_CIRCLE_SCALE, reference_max=None):
+    """Matplotlib sizes in pt², with area proportional to atomic weight.
+
+    Scale is the largest filled-circle diameter divided by a carbon marker’s
+    diameter: scale=2 gives four times the carbon marker area.
+    The optional reference is the maximum over the complete orbital, including
+    cells outside the view, so clipping does not inflate the remaining circles.
+    """
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("Maximum circle size must be positive and finite.")
+    weights = np.asarray(weights, dtype=float)
+    maximum = (float(weights.max()) if weights.size else 0.0) if reference_max is None else float(reference_max)
+    if maximum <= 0:
+        return np.zeros_like(weights)
+    return CARBON_MARKER_AREA * scale ** 2 * weights / maximum

@@ -1,0 +1,10 @@
+{
+  "source": "../wannier/wannier-model.zip",
+  "spin": "down",
+  "display_only": true,
+  "percentage_semantics": "threshold relative to peak atomic weight",
+  "default_isovalue_percent": 75,
+  "default_max_circle_to_carbon_diameter": 2,
+  "measured_marker_diameter_ratio": 2.0,
+  "targeted_tests_passed": 67
+}
