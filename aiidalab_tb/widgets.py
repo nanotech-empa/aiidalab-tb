@@ -23,7 +23,14 @@ from .model import (
 )
 from .neighbors import SHELL_COLORS, neighbor_summary, plot_neighbors
 from .wannier_widgets import WannierPanel
-from .visualization import relative_weight_mask, weight_percent, circle_areas, DEFAULT_CIRCLE_SCALE, CARBON_MARKER_AREA
+from .visualization import (
+    CARBON_MARKER_AREA,
+    DEFAULT_CIRCLE_SCALE,
+    DEFAULT_ISOVALUE,
+    circle_areas,
+    relative_weight_mask,
+    weight_percent,
+)
 
 
 class CompactFloatInput(ipw.HBox):
@@ -211,12 +218,12 @@ class TightBindingApp(ipw.VBox):
         self._real_space_plot = None
         weight_style = {"description_width": "initial"}
         self.orbital_weight = ipw.BoundedFloatText(
-            value=75, min=0, max=100, step=1, description="Orbital isovalue (%)",
+            value=DEFAULT_ISOVALUE, min=0, max=100, step=1, description="Orbital isovalue (%)",
             tooltip="Show atomic |c|² at or above this percentage of the peak orbital weight.",
             style=weight_style, layout=ipw.Layout(width="245px"),
         )
         self.spin_weight = ipw.BoundedFloatText(
-            value=75, min=0, max=100, step=1, description="Spin isovalue (%)",
+            value=DEFAULT_ISOVALUE, min=0, max=100, step=1, description="Spin isovalue (%)",
             tooltip="Show |n_up − n_down| at or above this percentage of the peak magnitude; preserve the sign colors.",
             style=weight_style, layout=ipw.Layout(width="245px"),
         )
@@ -276,6 +283,19 @@ class TightBindingApp(ipw.VBox):
         self.btn_spin.on_click(self._on_plot_spin)
         self.btn_orbital.on_click(self._on_plot_orbital)
         self.u_text.observe(self._update_spin_button, names="value")
+
+        self.scf_progress = ipw.IntProgress(
+            value=0, min=0, max=self.scf_max_iter.value, description="SCF 0%",
+            bar_style="info", style={"description_width": "80px"},
+            layout=ipw.Layout(width="360px", max_width="100%"),
+        )
+        self.scf_progress_text = ipw.HTML()
+        self.scf_progress_panel = ipw.VBox(
+            [self.scf_progress, self.scf_progress_text],
+            layout=ipw.Layout(display="none"),
+        )
+        self._scf_progress_bucket = -1
+        self._scf_progress_tolerance = self.scf_tol.value
 
         self.info_out = ipw.Output()
         self.plot_out = ipw.Output()
@@ -385,19 +405,21 @@ class TightBindingApp(ipw.VBox):
             self.sampling_controls, self.btn_calculate,
         ], layout=ipw.Layout(grid_gap="14px", padding="14px"))
 
-        figure_settings = ipw.Accordion(children=[control_grid(
-            control_field(self.plot_width, "Width (in)"), control_field(self.plot_height, "Height (in)"),
-        )], selected_index=None)
-        figure_settings.set_title(0, "Figure dimensions")
+        for control in (self.plot_width, self.plot_height):
+            control.layout.width = "145px"
+            control.style.description_width = "initial"
+        self.band_plot_toolbar = ipw.HBox(
+            [self.btn_bands, self.plot_width, self.plot_height],
+            layout=ipw.Layout(flex_flow="row wrap", align_items="center", grid_gap="10px"),
+        )
         self.bands_tab = ipw.VBox([
             control_grid(control_field(self.energy_min, "Minimum energy (eV)"),
                          control_field(self.energy_max, "Maximum energy (eV)"),
                          control_field(self.energy_reference, "Energy reference"),
                          control_field(self.band_spin, "Spin channels"), minimum=220),
-            figure_settings,
             ipw.HTML("<small>Path, sampling and Hubbard settings are in Model &amp; SCF. "
                      "Plot bands also calculates a new solution when those settings change.</small>"),
-            self.btn_bands, self.plot_out,
+            self.band_plot_toolbar, self.scf_progress_panel, self.plot_out,
         ], layout=ipw.Layout(grid_gap="12px", padding="14px"))
 
         self.orbital_controls = control_section(
@@ -418,7 +440,7 @@ class TightBindingApp(ipw.VBox):
             control_grid(control_field(self.circle_size, "Maximum circle diameter (× carbon)"),
                          ipw.HTML("<small>Isovalues are percentages of the peak atomic weight. "
                                   "Size 2 means twice the carbon-marker diameter and is shared with Wannier plots.</small>")),
-            self.real_space_out,
+            self.scf_progress_panel, self.real_space_out,
         ], layout=ipw.Layout(grid_gap="14px", padding="14px"))
         self.neighbors_tab = ipw.VBox([
             ipw.HTML("<small>Inspect the bonds used by the Hamiltonian. Shell visibility changes only this plot; "
@@ -581,6 +603,10 @@ class TightBindingApp(ipw.VBox):
             self._syncing_k_sampling = False
 
     def _reset_solution(self, clear_plot=False):
+        self.scf_progress_panel.layout.display = "none"
+        self.scf_progress.value = 0
+        self.scf_progress.description = "SCF 0%"
+        self.scf_progress_text.value = ""
         self._real_space_plot = None
         self.wannier_panel.invalidate()
         self.wannier_panel.set_available(False)
@@ -699,6 +725,34 @@ class TightBindingApp(ipw.VBox):
             except Exception as exc:
                 print(f"Could not plot neighbors: {exc}")
 
+    def _show_scf_progress(self, iteration, density_change, status, style="info"):
+        limit = self.scf_progress.max
+        percent = 100 * iteration // limit
+        self._scf_progress_residual = density_change
+        self.scf_progress.value = iteration
+        self.scf_progress.description = f"SCF {percent}%"
+        self.scf_progress.bar_style = style
+        residual = "pending" if density_change is None else f"{density_change:.3e}"
+        self.scf_progress_text.value = (
+            f"<small><b>{status}</b> · {iteration}/{limit} steps ({percent}% of limit) · "
+            f"max Δn = {residual} · target &lt; {self._scf_progress_tolerance:.3e}</small>"
+        )
+
+    def _start_scf_progress(self):
+        self.scf_progress.value = 0
+        self.scf_progress.max = int(self.scf_max_iter.value)
+        self._scf_progress_tolerance = float(self.scf_tol.value)
+        self._scf_progress_bucket = -1
+        self._show_scf_progress(0, None, "Starting SCF")
+        self.scf_progress_panel.layout.display = ""
+
+    def _on_scf_progress(self, iteration, density_change):
+        # Send small widget updates at 10% milestones, plus the first step.
+        bucket = 10 * iteration // self.scf_progress.max
+        if bucket > self._scf_progress_bucket or iteration == 1:
+            self._scf_progress_bucket = bucket
+            self._show_scf_progress(iteration, density_change, "SCF running")
+
     def _ensure_solution(self):
         atoms = self._current_atoms()
         if atoms is None:
@@ -719,20 +773,33 @@ class TightBindingApp(ipw.VBox):
             model = tb.build_model(spinful=False)
             mf = None
         else:
-            if tb.periodic:
-                mf = solve_hubbard_mean_field_periodic(
-                    tb,
-                    U=U,
-                    nk1=int(self.n_kpts.value),
-                    filling="half",
-                    tol=float(self.scf_tol.value),
-                    max_iter=int(self.scf_max_iter.value),
-                )
-            else:
-                mf = tb.solve_hubbard_mean_field(
-                    U=U, filling="half", tol=float(self.scf_tol.value),
-                    max_iter=int(self.scf_max_iter.value),
-                )
+            self._start_scf_progress()
+            try:
+                if tb.periodic:
+                    mf = solve_hubbard_mean_field_periodic(
+                        tb,
+                        U=U,
+                        nk1=int(self.n_kpts.value),
+                        filling="half",
+                        tol=float(self.scf_tol.value),
+                        max_iter=int(self.scf_max_iter.value),
+                        progress_callback=self._on_scf_progress,
+                    )
+                else:
+                    mf = tb.solve_hubbard_mean_field(
+                        U=U, filling="half", tol=float(self.scf_tol.value),
+                        max_iter=int(self.scf_max_iter.value),
+                        progress_callback=self._on_scf_progress,
+                    )
+            except (Exception, KeyboardInterrupt):
+                self._show_scf_progress(self.scf_progress.value, self._scf_progress_residual,
+                                        "SCF interrupted", "danger")
+                raise
+            self._show_scf_progress(
+                mf.n_iter, mf.density_change,
+                "Converged" if mf.converged else "Not converged — iteration limit reached",
+                "success" if mf.converged else "warning",
+            )
             model = tb.build_model(spinful=True, n_up=mf.n_up, n_dn=mf.n_dn, U=U)
 
         self._state.update({"signature": signature, "tb": tb, "model": model, "mf": mf})
@@ -1034,7 +1101,7 @@ def site_scatter(ax, xy, weights, colors, circle_scale=DEFAULT_CIRCLE_SCALE, edg
                       edgecolors=edgecolor, linewidths=0.6, alpha=alpha, zorder=2)
 
 
-def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=75.0, weights=None,
+def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=DEFAULT_ISOVALUE, weights=None,
                      circle_scale=DEFAULT_CIRCLE_SCALE):
     carbon_indices = [i for i, symbol in enumerate(atoms.get_chemical_symbols()) if symbol == "C"]
     xy, axes = project_positions_to_2d(atoms.get_positions()[carbon_indices])
@@ -1060,7 +1127,7 @@ def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=
     return fig
 
 
-def plot_orbital(atoms, psi, band_index: int, spinful: bool, signed: bool, is_gamma: bool, percent=75.0,
+def plot_orbital(atoms, psi, band_index: int, spinful: bool, signed: bool, is_gamma: bool, percent=DEFAULT_ISOVALUE,
                  circle_scale=DEFAULT_CIRCLE_SCALE):
     if signed and not is_gamma:
         raise ValueError("Signed orbital view is only enabled for isolated systems or at Gamma.")

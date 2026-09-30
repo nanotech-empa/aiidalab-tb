@@ -11,7 +11,7 @@ The main controls are grouped by task:
   current model and opens the band tab. Neighbor tolerances and detailed solver
   conventions are available in expandable sections.
 - **Bands / Levels:** energy limits, energy reference, spin channels and figure
-  dimensions, next to the band plot.
+  dimensions. Compact width and height inputs sit beside **Plot bands**.
 - **Orbitals & spin:** band/k-point selection, signed amplitude, isovalues and
   the shared circle-size control, next to a separate real-space plot.
 - **Neighbors:** shell-visibility checkboxes and the neighbor plot together.
@@ -79,8 +79,8 @@ the view limits stay fixed to make comparisons easy. The table continues to list
 all model shells. Selections affect only the diagnostic display.
 
 Before Wannierization, **Orbital isovalue (%)** and **Spin isovalue (%)**
-(default **75%**) are thresholds relative to the peak atomic weight: keep sites
-with |c|² ≥ 0.75 × max(|c|²) for orbitals or |n_up − n_down| ≥ 0.75 × its maximum
+(default **25%**) are thresholds relative to the peak atomic weight: keep sites
+with |c|² ≥ 0.25 × max(|c|²) for orbitals or |n_up − n_down| ≥ 0.25 × its maximum
 for spin density. The signed red/blue spin colors are preserved. Zero percent
 shows all nonzero sites; 100% shows only the peak and any equal-weight sites.
 These percentages are **not cumulative weight targets**. Titles separately
@@ -108,6 +108,14 @@ Changing either control clears the cached Hubbard and Wannier results. Click
 **Plot bands** to rerun self-consistency before Wannierization. Lower thresholds
 are stricter and may require more iterations. Mixing remains 0.3. These Hubbard
 controls are separate from the localization controls in Wannier post-processing.
+
+The SCF progress bar updates after the first iteration, at each 10% milestone,
+and when the solver finishes. It shows steps used out of the maximum and the
+latest maximum Δn alongside the target. Percentage measures the iteration
+budget used, not proximity to convergence: an early-converged run turns green
+at its actual percentage. Exhausting the limit without convergence is marked
+in yellow. The same status appears in Bands and Orbitals & spin; cached plots
+do not rerun SCF, and changing model settings clears the old status.
 
 **Energy reference** defaults to **E − U/2 (neutral Hubbard)** when U is entered;
 for U = 3.24 eV the displayed energies are shifted down by 1.62 eV. The raw
@@ -166,7 +174,7 @@ accurate band reconstruction alone is not treated as proof of convergence.
   its own **Show orbitals** selector for all orbitals or one selected orbital. Circle area represents atomic-basis weight and
   color represents phase in the same gauge as the hopping matrices and export. These are coefficients in the atomic
   pz basis, not reconstructed DFT radial wavefunctions.
-- **Orbital isovalue (%)** (default **75%**): display atomic |c|² at or above
+- **Orbital isovalue (%)** (default **25%**): display atomic |c|² at or above
   the requested percentage of the global peak. The peak uses all computed
   cells before clipping to **Show ± cells**; titles report the actual visible
   weight and selected weight outside the view. Applies to the orbital plots

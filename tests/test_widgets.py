@@ -535,7 +535,7 @@ def test_real_space_percent_redraws_cached_result_without_scf(make_app, monkeypa
     target = "plot_site_values" if kind == "spin" else "plot_orbital"
     monkeypatch.setattr(widgets, target, lambda *args, **kwargs: calls.append(kwargs))
     control = app.spin_weight if kind == "spin" else app.orbital_weight
-    assert control.value == 75
+    assert control.value == 25
     control.value = 90
     assert calls[-1]["percent"] == 90
     assert calls[-1]["circle_scale"] == 2
@@ -621,3 +621,91 @@ def test_hubbard_edit_clears_both_persistent_plot_outputs(make_app, monkeypatch)
     assert set(cleared) == {"bands", "real_space"}
     assert app._state["model"] is None
     assert app._real_space_plot is None
+
+
+def test_compact_band_toolbar_and_isovalue_defaults(make_app):
+    app = make_app(carbon_chain())
+    assert app.band_plot_toolbar.children == (app.btn_bands, app.plot_width, app.plot_height)
+    assert app.plot_width.layout.width == app.plot_height.layout.width == "145px"
+    assert (app.plot_width.value, app.plot_height.value) == (2, 6)
+    assert app.orbital_weight.value == app.spin_weight.value == app.wannier_panel.weight_percent.value == 25
+    assert app.scf_progress_panel in widget_descendants(app.bands_tab)
+    assert app.scf_progress_panel in widget_descendants(app.real_space_tab)
+    assert app.scf_progress_panel.layout.display == "none"
+
+
+def test_scf_progress_reports_deciles_then_actual_early_convergence(make_app, monkeypatch):
+    from types import SimpleNamespace
+    app = make_app(carbon_chain(pbc=(True, False, False)))
+    app.u_text.value = "3.24"
+    app.scf_max_iter.value = 200
+    app.n_kpts.value = 5
+    reports = []
+    app.scf_progress_text.observe(lambda change: reports.append(change["new"]), names="value")
+
+    def solve(tb, *, progress_callback, **kwargs):
+        assert app.scf_progress_panel.layout.display != "none"
+        assert "Starting SCF" in reports[-1]
+        for step in range(1, 43):
+            progress_callback(step, 0.1 / step)
+            if step == 20:
+                assert app.scf_progress.value == 20
+                assert "10%" in app.scf_progress.description
+                assert "5.000e-03" in app.scf_progress_text.value
+        return SimpleNamespace(n_iter=42, density_change=9.112e-6, converged=True,
+                               n_up=np.full(tb.n, 0.5), n_dn=np.full(tb.n, 0.5))
+
+    monkeypatch.setattr(widgets, "solve_hubbard_mean_field_periodic", solve)
+    app._ensure_solution()
+    assert len(reports) == 5  # start, first step, 10%, 20%, converged
+    assert "20/200 steps (10% of limit)" in reports[2]
+    assert "40/200 steps (20% of limit)" in reports[3]
+    assert "42/200 steps (21% of limit)" in reports[-1]
+    assert "max Δn = 9.112e-06" in reports[-1]
+    assert "target &lt; 1.000e-05" in reports[-1]
+    assert app.scf_progress.value == 42
+    assert app.scf_progress.bar_style == "success"
+    app._ensure_solution()
+    assert len(reports) == 5  # cached solution does not start a new bar
+    app.scf_tol.value = 1e-6
+    assert app.scf_progress_panel.layout.display == "none"
+    assert app.scf_progress_text.value == ""
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_scf_progress_real_solver_limit_and_convergence(make_app, periodic):
+    app = make_app(carbon_chain(pbc=(periodic, False, False)))
+    app.n_kpts.value = 5
+    app.u_text.value = "3.24"
+    app.scf_max_iter.value = 1
+    _, _, stopped = app._ensure_solution()
+    assert not stopped.converged
+    assert app.scf_progress.description == "SCF 100%"
+    assert app.scf_progress.bar_style == "warning"
+    assert "Not converged" in app.scf_progress_text.value
+    assert f"{stopped.density_change:.3e}" in app.scf_progress_text.value
+    app.scf_max_iter.value = 200
+    _, _, converged = app._ensure_solution()
+    assert converged.converged
+    assert app.scf_progress.value == converged.n_iter < 200
+    assert app.scf_progress.bar_style == "success"
+    app.u_text.value = ""
+    app._ensure_solution()
+    assert app.scf_progress_panel.layout.display == "none"
+
+
+def test_scf_progress_solver_error_stops_running_status(make_app, monkeypatch):
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    app.u_text.value = "3.24"
+
+    def fail(*args, progress_callback, **kwargs):
+        progress_callback(20, 0.005)
+        raise RuntimeError("solver failed")
+    monkeypatch.setattr(widgets.NanoGrapheneTB, "solve_hubbard_mean_field", fail)
+    with pytest.raises(RuntimeError, match="solver failed"):
+        app._ensure_solution()
+    assert app.scf_progress.bar_style == "danger"
+    assert app.scf_progress.value == 20
+    assert "SCF interrupted" in app.scf_progress_text.value
+    assert "SCF running" not in app.scf_progress_text.value
+    assert app._state["model"] is None

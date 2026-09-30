@@ -2,7 +2,10 @@
 import numpy as np
 
 
-def relative_weight_mask(weights, percent=75.0):
+DEFAULT_ISOVALUE = 25.0
+
+
+def relative_weight_mask(weights, percent=DEFAULT_ISOVALUE):
     """Show nonzero weights at or above a percentage of the global peak.
 
     This is a relative isovalue, not an integrated-weight target. Apply it to

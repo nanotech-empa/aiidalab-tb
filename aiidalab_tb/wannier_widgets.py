@@ -14,7 +14,14 @@ import numpy as np
 from IPython.display import Markdown, clear_output, display
 
 from .model import project_positions_to_2d
-from .visualization import relative_weight_mask, weight_percent, circle_areas, DEFAULT_CIRCLE_SCALE, CARBON_MARKER_AREA
+from .visualization import (
+    CARBON_MARKER_AREA,
+    DEFAULT_CIRCLE_SCALE,
+    DEFAULT_ISOVALUE,
+    circle_areas,
+    relative_weight_mask,
+    weight_percent,
+)
 from .wannier import wannierize, simplify_wannier_model
 
 
@@ -79,7 +86,7 @@ def wannier_display_data(result, positions, cell, axis, visible_cells, orbital, 
 
 
 def plot_wannier_orbitals(result, positions, cell, axis, visible_cells=2,
-                         percent=75.0, orbital=None, circle_scale=DEFAULT_CIRCLE_SCALE):
+                         percent=DEFAULT_ISOVALUE, orbital=None, circle_scale=DEFAULT_CIRCLE_SCALE):
     """Plot selected PythTB coefficients on atoms, using their original phase."""
     indices = list(range(len(result.centers))) if orbital is None else [orbital]
     columns = min(len(indices), 2)
@@ -144,7 +151,7 @@ class WannierPanel(ipw.VBox):
         self.overlay = ipw.Checkbox(value=False, description="Overlay orbital on structure", indent=False)
         self.orbital = ipw.Dropdown(options=[("Wannier 1", 0)], description="Orbital", disabled=True)
         self.orbital_view = ipw.Dropdown(options=[("All orbitals", -1)], value=-1, description="Show orbitals")
-        self.weight_percent = ipw.BoundedFloatText(value=75, min=0, max=100, step=1,
+        self.weight_percent = ipw.BoundedFloatText(value=DEFAULT_ISOVALUE, min=0, max=100, step=1,
                                                  description="Orbital isovalue (%)", **small)
         self.circle_size = ipw.BoundedFloatText(
             value=DEFAULT_CIRCLE_SCALE, min=0.1, max=10, step=0.1,
@@ -445,7 +452,7 @@ class WannierPanel(ipw.VBox):
 
 
 def plot_wannier_network(result, hoppings, source, visible_cells=2, orbital=None,
-                         percent=75.0, logarithmic=False, circle_scale=DEFAULT_CIRCLE_SCALE):
+                         percent=DEFAULT_ISOVALUE, logarithmic=False, circle_scale=DEFAULT_CIRCLE_SCALE):
     from matplotlib.collections import LineCollection
     from matplotlib.colors import Normalize, SymLogNorm, LogNorm
 

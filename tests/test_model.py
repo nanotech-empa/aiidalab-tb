@@ -186,3 +186,26 @@ def test_hubbard_dimer_has_expected_raw_offset_and_centered_spectrum(periodic):
     evals = np.asarray(model.solve_ham(**({"k_pts": [[.17]]} if periodic else {})))
     np.testing.assert_allclose(np.ravel(evals), [-1.08, -1.08, 4.32, 4.32], atol=1e-12)
     np.testing.assert_allclose(np.ravel(evals) - 1.62, [-2.7, -2.7, 2.7, 2.7], atol=1e-12)
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("tol, max_iter, converged", [(1.0, 10, True), (1e-16, 5, False)])
+def test_scf_callback_reports_mixed_residual_without_changing_solution(periodic, tol, max_iter, converged):
+    from aiidalab_tb.model import solve_hubbard_mean_field_periodic
+    atoms = Atoms("C2", positions=[[0, 0, 0], [1.42, 0, 0]],
+                  cell=[2.84, 10, 10], pbc=[periodic, False, False])
+    tb = NanoGrapheneTB(atoms)
+    tb.set_hoppings([-2.7])
+    solve = (lambda **kwargs: solve_hubbard_mean_field_periodic(tb, nk1=5, **kwargs)) if periodic else tb.solve_hubbard_mean_field
+    baseline = solve(U=3.24, tol=tol, max_iter=max_iter)
+    updates = []
+    result = solve(U=3.24, tol=tol, max_iter=max_iter,
+                   progress_callback=lambda iteration, error: updates.append((iteration, error)))
+    assert result.converged == baseline.converged == converged
+    assert result.n_iter == baseline.n_iter == (1 if converged else max_iter)
+    assert [step for step, _ in updates] == list(range(1, result.n_iter + 1))
+    assert updates[-1][1] == result.density_change == baseline.density_change
+    assert all(np.isfinite(error) and error >= 0 for _, error in updates)
+    for attribute in ["n_up", "n_dn", "evals", "evecs", "spin_density", "charge_density"]:
+        np.testing.assert_array_equal(getattr(result, attribute), getattr(baseline, attribute))
+    assert result.total_energy_proxy == baseline.total_energy_proxy
