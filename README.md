@@ -60,13 +60,23 @@ and their unused periodic-image atoms are omitted from the picture and legend;
 the view limits stay fixed to make comparisons easy. The table continues to list
 all model shells. Selections affect only the diagnostic display.
 
-Before Wannierization, **Orbital weight (%)** and **Spin weight (%)** also
-control the real-space plots (both default to **75%**). Orbital selection uses
-|c|²; spin-density selection uses |n_up − n_down|, preserving the red/blue sign.
-The percentage for each plotted spin component is relative to that component's
-weight; zero weight is shown explicitly. Grey dots retain the carbon geometry.
-Circle area is proportional to the displayed weight. Changing these controls
-redraws the existing matching plot from cached arrays without rerunning SCF.
+Before Wannierization, **Orbital isovalue (%)** and **Spin isovalue (%)**
+(default **75%**) are thresholds relative to the peak atomic weight: keep sites
+with |c|² ≥ 0.75 × max(|c|²) for orbitals or |n_up − n_down| ≥ 0.75 × its maximum
+for spin density. The signed red/blue spin colors are preserved. Zero percent
+shows all nonzero sites; 100% shows only the peak and any equal-weight sites.
+These percentages are **not cumulative weight targets**. Titles separately
+report the actual fraction of total weight visible. For spinful orbital plots,
+each component uses its own peak; zero components are shown explicitly.
+
+**Max circle size (× C)** controls the largest filled-circle diameter
+relative to a grey carbon marker, independently of the isovalue. The default
+**2** means twice the carbon diameter (four times its area). Circle area
+remains proportional to atomic weight. This control is synchronized between the
+main section and Wannier post-processing and applies to spin density, original
+orbitals, Wannier orbitals and their structure overlays. Grey geometry markers
+and Wannier-center markers keep their own sizes. Both isovalue and diameter
+changes redraw cached results without rerunning SCF or localization.
 
 The **SCF Δn** input controls Hubbard self-consistency (default **1e-5**).
 Convergence requires the largest change in any site's spin-resolved occupation
@@ -138,14 +148,13 @@ accurate band reconstruction alone is not treated as proof of convergence.
   its own **Show orbitals** selector for all orbitals or one selected orbital. Circle area represents atomic-basis weight and
   color represents phase in the same gauge as the hopping matrices and export. These are coefficients in the atomic
   pz basis, not reconstructed DFT radial wavefunctions.
-- **Orbital weight (%)** (default **75%**): display the largest atomic |c|²
-  contributions until at least the requested fraction of the full orbital norm
-  is reached. Equal weights at the boundary are included together, so the
-  displayed fraction can exceed the target. The selection uses all computed
+- **Orbital isovalue (%)** (default **75%**): display atomic |c|² at or above
+  the requested percentage of the global peak. The peak uses all computed
   cells before clipping to **Show ± cells**; titles report the actual visible
-  fraction and selected weight outside the view. Applies to both orbital tabs
-  and the overlay. Coefficients are not renormalized or truncated in the model
-  or download.
+  weight and selected weight outside the view. Applies to the orbital plots
+  and the overlay. **Max circle size (× C)** separately controls marker
+  size, shared with the original orbital and spin-density plots. Coefficients
+  are not renormalized or truncated in the model or download.
 - **Log hopping colors**, inside **Simplified model**: optional logarithmic
   coloring. Real hoppings use a symmetric signed log scale (blue negative,
   red positive), linear below the smallest displayed nonzero |t| (with a floor

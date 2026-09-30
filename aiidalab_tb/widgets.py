@@ -23,7 +23,7 @@ from .model import (
 )
 from .neighbors import SHELL_COLORS, neighbor_summary, plot_neighbors
 from .wannier_widgets import WannierPanel
-from .visualization import cumulative_weight_mask, weight_percent
+from .visualization import relative_weight_mask, weight_percent, circle_areas, DEFAULT_CIRCLE_SCALE, CARBON_MARKER_AREA
 
 
 class CompactFloatInput(ipw.HBox):
@@ -183,14 +183,20 @@ class TightBindingApp(ipw.VBox):
         self._real_space_plot = None
         weight_style = {"description_width": "initial"}
         self.orbital_weight = ipw.BoundedFloatText(
-            value=75, min=1, max=100, step=1, description="Orbital weight (%)",
-            tooltip="Largest atomic |c|² contributions, cumulatively; affects visualization only.",
+            value=75, min=0, max=100, step=1, description="Orbital isovalue (%)",
+            tooltip="Show atomic |c|² at or above this percentage of the peak orbital weight.",
             style=weight_style, layout=ipw.Layout(width="245px"),
         )
         self.spin_weight = ipw.BoundedFloatText(
-            value=75, min=1, max=100, step=1, description="Spin weight (%)",
-            tooltip="Largest |n_up − n_down| contributions, cumulatively; signed spin colors are preserved.",
+            value=75, min=0, max=100, step=1, description="Spin isovalue (%)",
+            tooltip="Show |n_up − n_down| at or above this percentage of the peak magnitude; preserve the sign colors.",
             style=weight_style, layout=ipw.Layout(width="245px"),
+        )
+        self.circle_size = ipw.BoundedFloatText(
+            value=DEFAULT_CIRCLE_SCALE, min=0.1, max=10, step=0.1,
+            description="Max circle size (× C)",
+            tooltip="Maximum orbital/spin circle diameter relative to a grey carbon marker; 2 means twice the diameter. Shared across plots.",
+            style=weight_style, layout=ipw.Layout(width="275px"),
         )
         self.energy_min = ipw.FloatText(
             value=-4.0,
@@ -255,6 +261,7 @@ class TightBindingApp(ipw.VBox):
         }
 
         self.wannier_panel = WannierPanel(self._wannier_inputs)
+        self._circle_size_link = tl.link((self.circle_size, "value"), (self.wannier_panel.circle_size, "value"))
         self.wannier_section = ipw.Accordion(children=[self.wannier_panel], selected_index=None)
         self.wannier_section.set_title(0, "Wannier post-processing — plot bands first")
         super().__init__(
@@ -287,9 +294,9 @@ class TightBindingApp(ipw.VBox):
                     ],
                     layout=ipw.Layout(flex_flow="row wrap"),
                 ),
-                ipw.HBox([self.orbital_weight, self.spin_weight], layout=ipw.Layout(flex_flow="row wrap")),
-                ipw.HTML("<small>Real-space plots: cumulative |c|² for orbitals; cumulative |n↑ − n↓| for spin density. "
-                         "Grey atoms show the structure; tied weights are kept together. Display only.</small>"),
+                ipw.HBox([self.orbital_weight, self.spin_weight, self.circle_size], layout=ipw.Layout(flex_flow="row wrap")),
+                ipw.HTML("<small>Relative isovalue: percentage of peak |c|² for orbitals or peak |n↑ − n↓| for spin density. "
+                         "75% shows weights ≥ 0.75 × peak. Circle size is a diameter ratio to the grey carbon markers. Grey atoms show the structure.</small>"),
                 ipw.HBox(
                     [self.signed, self.btn_bands, self.btn_spin, self.btn_orbital, self.btn_neighbors],
                     layout=ipw.Layout(flex_flow="row wrap"),
@@ -308,7 +315,7 @@ class TightBindingApp(ipw.VBox):
             control.observe(self._on_connectivity_change, names="value")
         for control in (self.scf_tol, self.scf_max_iter):
             control.observe(self._on_scf_settings_change, names="value")
-        for control in (self.orbital_weight, self.spin_weight):
+        for control in (self.orbital_weight, self.spin_weight, self.circle_size):
             control.observe(self._on_real_space_weight_change, names="value")
         self.u_text.observe(self._invalidate_wannier, names="value")
         self.energy_reference.observe(self._invalidate_wannier, names="value")
@@ -763,7 +770,7 @@ class TightBindingApp(ipw.VBox):
                     raise ValueError("No mean-field result available.")
                 self._print_mf_summary(mf)
                 plot_site_values(tb.atoms, mf.spin_density, title="Spin density", mode="spin",
-                                 percent=self.spin_weight.value)
+                                 percent=self.spin_weight.value, circle_scale=self.circle_size.value)
                 self._real_space_plot = {"kind": "spin", "signature": self._make_signature(),
                                          "atoms": tb.atoms.copy(), "values": mf.spin_density.copy()}
             except Exception as exc:
@@ -802,6 +809,7 @@ class TightBindingApp(ipw.VBox):
                     spinful=spinful,
                     signed=bool(self.signed.value),
                     percent=self.orbital_weight.value,
+                    circle_scale=self.circle_size.value,
                     is_gamma=(dim_k == 0)
                     or (k_vec is not None and np.linalg.norm(k_vec) < 1e-12),
                 )
@@ -824,18 +832,18 @@ class TightBindingApp(ipw.VBox):
         if cached is None or cached["signature"] != self._make_signature():
             return
         expected = self.spin_weight if cached["kind"] == "spin" else self.orbital_weight
-        if change["owner"] is not expected:
+        if change["owner"] is not expected and change["owner"] is not self.circle_size:
             return
         with self.plot_out:
             clear_output(wait=True)
             self._print_mf_summary(self._state["mf"])
             if cached["kind"] == "spin":
                 plot_site_values(cached["atoms"], cached["values"], title="Spin density", mode="spin",
-                                 percent=self.spin_weight.value)
+                                 percent=self.spin_weight.value, circle_scale=self.circle_size.value)
             else:
                 plot_orbital(**{key: cached[key] for key in
                                ("atoms", "psi", "band_index", "spinful", "signed", "is_gamma")},
-                             percent=self.orbital_weight.value)
+                             percent=self.orbital_weight.value, circle_scale=self.circle_size.value)
 
     @staticmethod
     def _print_mf_summary(mf):
@@ -909,30 +917,30 @@ def structure_digest(atoms):
     return hasher.hexdigest()
 
 
-def site_scatter(ax, xy, weights, colors, scale=1400.0, edgecolor="k", alpha=0.85):
+def site_scatter(ax, xy, weights, colors, circle_scale=DEFAULT_CIRCLE_SCALE, edgecolor="k", alpha=0.85):
     weights = np.asarray(weights, dtype=float)
-    maximum = weights.max() if weights.size and np.any(weights > 0) else 1.0
-    return ax.scatter(xy[:, 0], xy[:, 1], s=scale * weights / maximum, c=colors,
+    return ax.scatter(xy[:, 0], xy[:, 1], s=circle_areas(weights, circle_scale), c=colors,
                       edgecolors=edgecolor, linewidths=0.6, alpha=alpha, zorder=2)
 
 
-def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=75.0, weights=None):
+def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=75.0, weights=None,
+                     circle_scale=DEFAULT_CIRCLE_SCALE):
     carbon_indices = [i for i, symbol in enumerate(atoms.get_chemical_symbols()) if symbol == "C"]
     xy, axes = project_positions_to_2d(atoms.get_positions()[carbon_indices])
     values = np.atleast_1d(np.asarray(values, dtype=float))
     if weights is None:
         weights = np.abs(values) if mode == "spin" else np.abs(values) ** 2
     weights = np.asarray(weights, dtype=float)
-    active = cumulative_weight_mask(weights, percent)
+    active = relative_weight_mask(weights, percent)
     visible = weight_percent(weights, active)
     fig, ax = plt.subplots(figsize=(6, 4))
-    suffix = f" · target {percent:g}% · shown {visible:.2f}%"
+    suffix = f" · isovalue {percent:g}% of peak · shown weight {visible:.2f}%"
     if not np.any(weights):
         suffix += " (zero weight)"
     ax.set_title(title + "\n" + suffix.lstrip(" ·"), fontsize=10)
-    ax.scatter(xy[:, 0], xy[:, 1], c=".8", s=10, zorder=1)
+    ax.scatter(xy[:, 0], xy[:, 1], c=".8", s=CARBON_MARKER_AREA, zorder=1)
     colors = np.where(values >= 0, "red", "blue") if mode in {"spin", "signed"} else np.full(len(values), "black")
-    site_scatter(ax, xy[active], weights[active], colors[active])
+    site_scatter(ax, xy[active], weights[active], colors[active], circle_scale=circle_scale)
     ax.set_aspect("equal")
     ax.set_xlabel(f"Cartesian axis {axes[0]} (Å)")
     ax.set_ylabel(f"Cartesian axis {axes[1]} (Å)")
@@ -941,7 +949,8 @@ def plot_site_values(atoms, values, title: str, mode: str = "unsigned", percent=
     return fig
 
 
-def plot_orbital(atoms, psi, band_index: int, spinful: bool, signed: bool, is_gamma: bool, percent=75.0):
+def plot_orbital(atoms, psi, band_index: int, spinful: bool, signed: bool, is_gamma: bool, percent=75.0,
+                 circle_scale=DEFAULT_CIRCLE_SCALE):
     if signed and not is_gamma:
         raise ValueError("Signed orbital view is only enabled for isolated systems or at Gamma.")
     psi = np.asarray(psi)
@@ -958,7 +967,7 @@ def plot_orbital(atoms, psi, band_index: int, spinful: bool, signed: bool, is_ga
             atoms, np.real(coefficients) if signed else np.abs(coefficients),
             title=f"Orbital {band_index}{name}" + (" (signed amplitude)" if signed else ""),
             mode="signed" if signed else "unsigned", percent=percent,
-            weights=np.abs(coefficients) ** 2,
+            weights=np.abs(coefficients) ** 2, circle_scale=circle_scale,
         )
 
 

@@ -14,7 +14,7 @@ import numpy as np
 from IPython.display import Markdown, clear_output, display
 
 from .model import project_positions_to_2d
-from .visualization import cumulative_weight_mask, weight_percent
+from .visualization import relative_weight_mask, weight_percent, circle_areas, DEFAULT_CIRCLE_SCALE, CARBON_MARKER_AREA
 from .wannier import wannierize, simplify_wannier_model
 
 
@@ -67,9 +67,9 @@ def export_results(results, source, cutoff):
 
 
 def wannier_display_data(result, positions, cell, axis, visible_cells, orbital, percent):
-    """Select by full orbital norm, then clip to the requested cell viewport."""
+    """Apply the isovalue against the global peak, then clip to the cell viewport."""
     weights = np.abs(result.coefficients[:, orbital, :]) ** 2
-    selected = cumulative_weight_mask(weights, percent)
+    selected = relative_weight_mask(weights, percent)
     shown = np.abs(result.translations) <= visible_cells
     xyz = positions[None, :, :] + result.translations[shown, None, None] * cell[axis]
     in_view = selected & shown[:, None]
@@ -79,7 +79,7 @@ def wannier_display_data(result, positions, cell, axis, visible_cells, orbital, 
 
 
 def plot_wannier_orbitals(result, positions, cell, axis, visible_cells=2,
-                         percent=75.0, orbital=None):
+                         percent=75.0, orbital=None, circle_scale=DEFAULT_CIRCLE_SCALE):
     """Plot selected PythTB coefficients on atoms, using their original phase."""
     indices = list(range(len(result.centers))) if orbital is None else [orbital]
     columns = min(len(indices), 2)
@@ -94,15 +94,15 @@ def plot_wannier_orbitals(result, positions, cell, axis, visible_cells=2,
             result, positions, cell, axis, visible_cells, n_wf, percent)
         _, projected_axes = project_positions_to_2d(flat)
         xy = flat[:, projected_axes]
-        ax.scatter(xy[:, 0], xy[:, 1], s=5, c="0.85", zorder=1)
+        ax.scatter(xy[:, 0], xy[:, 1], s=CARBON_MARKER_AREA, c="0.85", zorder=1)
         maximum = np.max(np.abs(result.coefficients[:, n_wf, :]) ** 2)
         points = ax.scatter(xy[active, 0], xy[active, 1],
-                            s=350 * weights[active] / (maximum or 1),
+                            s=circle_areas(weights[active], circle_scale, reference_max=maximum),
                             c=np.angle(values[active]), cmap="twilight", vmin=-np.pi, vmax=np.pi,
                             edgecolors="0.25", linewidths=.25, zorder=2)
         center = result.centers[n_wf, projected_axes]
         ax.scatter(*center, marker="x", c="black", s=55, zorder=3)
-        title = f"Wannier {n_wf + 1} · target {percent:g}% · shown {visible:.2f}%"
+        title = f"Wannier {n_wf + 1} · isovalue {percent:g}% of peak · shown weight {visible:.2f}%"
         if outside > 1e-8:
             title += f"\n{outside:.2f}% selected weight outside view; increase ± cells"
         ax.set_title(title, fontsize=10)
@@ -144,8 +144,14 @@ class WannierPanel(ipw.VBox):
         self.overlay = ipw.Checkbox(value=False, description="Overlay orbital on structure", indent=False)
         self.orbital = ipw.Dropdown(options=[("Wannier 1", 0)], description="Orbital", disabled=True)
         self.orbital_view = ipw.Dropdown(options=[("All orbitals", -1)], value=-1, description="Show orbitals")
-        self.weight_percent = ipw.BoundedFloatText(value=75, min=1, max=100, step=1,
-                                                 description="Orbital weight (%)", **small)
+        self.weight_percent = ipw.BoundedFloatText(value=75, min=0, max=100, step=1,
+                                                 description="Orbital isovalue (%)", **small)
+        self.circle_size = ipw.BoundedFloatText(
+            value=DEFAULT_CIRCLE_SCALE, min=0.1, max=10, step=0.1,
+            description="Max circle size (× C)",
+            tooltip="Maximum orbital-circle diameter relative to a grey carbon marker; 2 means twice the diameter. Shared with the main plots.",
+            style={"description_width": "initial"}, layout=ipw.Layout(width="275px"),
+        )
         self.log_hoppings = ipw.Checkbox(value=False, description="Log hopping colors", indent=False,
                                         tooltip="Signed logarithmic colors for real t; logarithmic |t| for complex hoppings.")
         self.status = ipw.HTML()
@@ -176,9 +182,9 @@ class WannierPanel(ipw.VBox):
             ipw.HBox([self.spin, self.both_spins, self.cells, self.hop_cutoff], layout=ipw.Layout(flex_flow="row wrap")),
             ipw.HTML("<small>The hopping cutoff changes the simplified model and its band overlay; onsite energies are preserved. "
                      "The original model and full Wannier model remain available for comparison.</small>"),
-            self.weight_percent,
-            ipw.HTML("<small>Orbital weight: keep the largest |c|² contributions until the requested percentage of the full norm is reached. "
-                     "Tied contributions are kept together. Grey atoms show the structure. Applies to orbital plots and the model overlay.</small>"),
+            ipw.HBox([self.weight_percent, self.circle_size], layout=ipw.Layout(flex_flow="row wrap")),
+            ipw.HTML("<small>Relative isovalue: show atomic |c|² ≥ the selected percentage of the full orbital’s peak weight. "
+                     "Circle size is a diameter ratio to the grey carbon markers. Applies to orbital plots and the model overlay; grey atoms show the structure.</small>"),
             self.download, tabs,
         ])
         super().__init__(children=[controls])
@@ -193,6 +199,7 @@ class WannierPanel(ipw.VBox):
         self.overlay.observe(self._overlay_changed, names="value")
         self.orbital_view.observe(self._draw_orbitals, names="value")
         self.weight_percent.observe(self._draw_structure_views, names="value")
+        self.circle_size.observe(self._draw_structure_views, names="value")
         self.log_hoppings.observe(self._draw_network, names="value")
         self.orbital.observe(self._draw_network, names="value")
         self.hop_cutoff.observe(self._cutoff_changed, names="value")
@@ -375,7 +382,7 @@ class WannierPanel(ipw.VBox):
             clear_output(wait=True)
             fig = plot_wannier_orbitals(result, np.asarray(self.source["atom_positions"]),
                                        np.asarray(self.source["cell"]), self.source["periodic_axis"], self.cells.value,
-                                       percent=self.weight_percent.value,
+                                       percent=self.weight_percent.value, circle_scale=self.circle_size.value,
                                        orbital=None if self.orbital_view.value == -1 else self.orbital_view.value)
             try:
                 plt.show()
@@ -426,7 +433,8 @@ class WannierPanel(ipw.VBox):
             fig = plot_wannier_network(result, self.simplified[self.spin.value][1],
                                        self.source, self.cells.value,
                                        self.orbital.value if self.overlay.value else None,
-                                       percent=self.weight_percent.value, logarithmic=self.log_hoppings.value)
+                                       percent=self.weight_percent.value, logarithmic=self.log_hoppings.value,
+                                       circle_scale=self.circle_size.value)
             try:
                 plt.show()
             finally:
@@ -437,7 +445,7 @@ class WannierPanel(ipw.VBox):
 
 
 def plot_wannier_network(result, hoppings, source, visible_cells=2, orbital=None,
-                         percent=75.0, logarithmic=False):
+                         percent=75.0, logarithmic=False, circle_scale=DEFAULT_CIRCLE_SCALE):
     from matplotlib.collections import LineCollection
     from matplotlib.colors import Normalize, SymLogNorm, LogNorm
 
@@ -451,7 +459,7 @@ def plot_wannier_network(result, hoppings, source, visible_cells=2, orbital=None
     repeats = np.arange(-visible_cells, visible_cells + 1)
     if orbital is not None:
         atom_xyz = (atoms[None, :, :] + repeats[:, None, None] * vector).reshape(-1, 3)
-        ax.scatter(atom_xyz[:, axes[0]], atom_xyz[:, axes[1]], s=9, c=".8", zorder=1)
+        ax.scatter(atom_xyz[:, axes[0]], atom_xyz[:, axes[1]], s=CARBON_MARKER_AREA, c=".8", zorder=1)
         atomic_edges = []
         for repeat in repeats:
             for i, j, R in source["first_neighbor_bonds"]:
@@ -464,7 +472,7 @@ def plot_wannier_network(result, hoppings, source, visible_cells=2, orbital=None
             result, atoms, cell, axis, visible_cells, orbital, percent)
         points = xyz[active]
         maximum = np.max(np.abs(result.coefficients[:, orbital, :]) ** 2)
-        amp = ax.scatter(points[:, axes[0]], points[:, axes[1]], s=450 * weights[active] / (maximum or 1),
+        amp = ax.scatter(points[:, axes[0]], points[:, axes[1]], s=circle_areas(weights[active], circle_scale, reference_max=maximum),
                          c=np.angle(values[active]), cmap="twilight", vmin=-np.pi, vmax=np.pi,
                          alpha=.8, edgecolors=".3", linewidths=.25, zorder=2)
         fig.colorbar(amp, ax=ax, orientation="horizontal", fraction=.04, pad=.14,
@@ -516,7 +524,7 @@ def plot_wannier_network(result, hoppings, source, visible_cells=2, orbital=None
     ax.set_ylabel(f"{'xyz'[axes[1]]} (Å)")
     title = "Simplified Wannier model"
     if orbital is not None:
-        title += f" · orbital {orbital + 1} overlay\ntarget {percent:g}% · shown {visible:.2f}%"
+        title += f" · orbital {orbital + 1} overlay\nisovalue {percent:g}% of peak · shown weight {visible:.2f}%"
         if outside > 1e-8:
             title += f" · {outside:.2f}% selected weight outside view"
     ax.set_title(title)

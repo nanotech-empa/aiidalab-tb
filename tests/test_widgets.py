@@ -459,6 +459,13 @@ def test_wannier_postprocessing_requires_bands_and_cutoff_does_not_resolve(make_
     assert calls[-1][0:2] == ("orbitals", 1)
     panel.weight_percent.value = 90
     assert all(call[2]["percent"] == 90 for call in calls[-2:])
+    assert panel.circle_size.value == app.circle_size.value == 2
+    panel.circle_size.value = 3
+    assert app.circle_size.value == 3
+    assert all(call[2]["circle_scale"] == 3 for call in calls[-2:])
+    app.circle_size.value = 1.5
+    assert panel.circle_size.value == 1.5
+    assert all(call[2]["circle_scale"] == 1.5 for call in calls[-2:])
     panel.log_hoppings.value = True
     assert calls[-1][2]["logarithmic"]
     panel.overlay.value = False
@@ -531,4 +538,11 @@ def test_real_space_percent_redraws_cached_result_without_scf(make_app, monkeypa
     assert control.value == 75
     control.value = 90
     assert calls[-1]["percent"] == 90
+    assert calls[-1]["circle_scale"] == 2
+    app.circle_size.value = 3
+    assert calls[-1]["circle_scale"] == 3
+    assert app.wannier_panel.circle_size.value == 3
+    app.wannier_panel.circle_size.value = 1.5
+    assert calls[-1]["circle_scale"] == 1.5
+    assert app.circle_size.value == 1.5
     assert app._state["model"] is model
