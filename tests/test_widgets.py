@@ -261,13 +261,13 @@ def test_compact_spacing_preserves_manual_count_and_accepts_edits(make_app):
 def test_neighbor_view_does_not_run_solver_or_replace_band_plot(make_app, monkeypatch):
     app = make_app(carbon_chain(pbc=(True, False, False)))
     app.n_kpts.value = 5
+    app.u_text.value = "3.0"
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
     app._on_plot_bands(None)
     model = app._state["model"]
     assert model is not None
     app.plot_out.append_stdout("existing band plot")
     band_output = app.plot_out.outputs
-    app.u_text.value = "3.0"
 
     def unexpected_solver(*args, **kwargs):
         raise AssertionError("Neighbor plot must not solve a Hamiltonian")
@@ -546,3 +546,78 @@ def test_real_space_percent_redraws_cached_result_without_scf(make_app, monkeypa
     assert calls[-1]["circle_scale"] == 1.5
     assert app.circle_size.value == 1.5
     assert app._state["model"] is model
+
+
+def widget_descendants(widget):
+    result = {widget}
+    for child in getattr(widget, "children", ()):
+        result.update(widget_descendants(child))
+    return result
+
+
+def test_mfh_tabs_scope_controls_to_the_matching_plot(make_app, monkeypatch):
+    app = make_app(carbon_chain(pbc=(True, False, False)))
+    app.t_text.value = "-2.7, 0, -0.27"
+    neighbors = widget_descendants(app.neighbors_tab)
+    wannier = widget_descendants(app.wannier_section)
+    assert app.neighbor_shell_controls in neighbors
+    assert all(box in neighbors for box in app.neighbor_shell_checkboxes.values())
+    assert not neighbors.intersection(wannier)
+    assert app.neighbor_shell_controls not in app.children
+    assert app.shell_tol in widget_descendants(app.model_tab)
+    assert app.dist_tol in widget_descendants(app.model_tab)
+    assert app.scf_tol in widget_descendants(app.model_tab)
+    assert app.n_kpts in widget_descendants(app.model_tab)
+    assert app.energy_reference in widget_descendants(app.bands_tab)
+    assert app.band_index in widget_descendants(app.real_space_tab)
+    assert app.plot_out in widget_descendants(app.bands_tab)
+    assert app.real_space_out in widget_descendants(app.real_space_tab)
+    assert app.plot_out is not app.real_space_out
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Switching tabs must not calculate anything")
+    monkeypatch.setattr(app, "_ensure_solution", unexpected)
+    for index in range(4):
+        app.mfh_tabs.selected_index = index
+    assert app._state["model"] is None
+
+
+def test_plot_actions_select_their_tab_and_keep_outputs_separate(make_app, monkeypatch):
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    app.u_text.value = "3.24"
+    entered = []
+    monkeypatch.setattr(ipw.Output, "__enter__", lambda output: entered.append(output))
+    monkeypatch.setattr(ipw.Output, "__exit__", lambda *args: None)
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    app.btn_calculate.click()
+    assert app.mfh_tabs.selected_index == 1
+    assert app.plot_out in entered and app.real_space_out not in entered
+    model = app._state["model"]
+    assert model is not None
+    for plot in [app._on_plot_spin, app._on_plot_orbital]:
+        entered.clear()
+        plot(None)
+        assert app.mfh_tabs.selected_index == 2
+        assert app.real_space_out in entered and app.plot_out not in entered
+        assert app._state["model"] is model
+    cached = app._real_space_plot
+    app._on_plot_bands(None)
+    assert app._real_space_plot is cached
+    entered.clear()
+    app._on_plot_neighbors(None)
+    assert app.mfh_tabs.selected_index == 3
+    assert app.neighbor_out in entered
+    assert app.plot_out not in entered and app.real_space_out not in entered
+    assert app._state["model"] is model
+
+
+def test_hubbard_edit_clears_both_persistent_plot_outputs(make_app, monkeypatch):
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    app._ensure_solution()
+    cleared = []
+    monkeypatch.setattr(app.plot_out, "clear_output", lambda **kwargs: cleared.append("bands"))
+    monkeypatch.setattr(app.real_space_out, "clear_output", lambda **kwargs: cleared.append("real_space"))
+    app.u_text.value = "3.24"
+    assert set(cleared) == {"bands", "real_space"}
+    assert app._state["model"] is None
+    assert app._real_space_plot is None
