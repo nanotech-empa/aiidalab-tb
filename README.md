@@ -223,3 +223,8 @@ the reference structure, numerical checks, saved reduced models, preview figures
 and historical diagnostic scripts. The copied artifacts have SHA256 checksums;
 the snapshot notes which earlier results are superseded and the remaining
 scientific limitations. The portable regression suite is in `tests/`.
+
+## Manual GUI qualification
+
+See [the local manual suite](docs/testing/localhost.md) for small finite/1D,
+Hubbard, neighbor, Wannier and export cases, including current persistence limits.
