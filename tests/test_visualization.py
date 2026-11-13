@@ -135,3 +135,34 @@ def test_wannier_and_overlay_use_same_carbon_size_reference(schematic):
                        if not isinstance(c, LineCollection) and c.get_array() is not None)
         assert circles.get_sizes().max() == pytest.approx(CARBON_MARKER_AREA * size ** 2)
         plt.close(fig)
+
+
+@pytest.mark.parametrize("orbital", [None, 0])
+def test_collinear_wannier_panels_are_legible_without_moving_data(schematic, orbital):
+    result, source, _ = schematic
+    original_coefficients = result.coefficients.copy()
+    figure = plot_wannier_orbitals(
+        result, np.array(source["atom_positions"]), source["cell"], 0,
+        visible_cells=1, percent=0, orbital=orbital,
+    )
+    try:
+        figure.canvas.draw()
+        count = 2 if orbital is None else 1
+        renderer = figure.canvas.get_renderer()
+        for axis in figure.axes[:count]:
+            # A collinear molecule must not collapse to a strip narrower than
+            # its own tick/axis text. Compare with the actual rendered font.
+            font_pixels = axis.title.get_fontsize() * figure.dpi / 72
+            assert axis.get_window_extent(renderer).height >= 6 * font_pixels
+            title = axis.title.get_window_extent(renderer)
+            assert title.x0 >= axis.get_window_extent(renderer).x0 - 2
+            assert title.x1 <= axis.get_window_extent(renderer).x1 + 2
+            # The display padding must leave physical points and phases intact.
+            np.testing.assert_array_equal(
+                axis.collections[1].get_offsets(), [[0, 0], [1, 0], [3, 0], [4, 0]],
+            )
+            assert axis.collections[1].norm.vmin == -np.pi
+            assert axis.collections[1].norm.vmax == np.pi
+        np.testing.assert_array_equal(result.coefficients, original_coefficients)
+    finally:
+        plt.close(figure)

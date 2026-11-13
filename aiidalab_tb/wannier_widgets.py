@@ -91,7 +91,8 @@ def plot_wannier_orbitals(result, positions, cell, axis, visible_cells=2,
     indices = list(range(len(result.centers))) if orbital is None else [orbital]
     columns = min(len(indices), 2)
     rows = (len(indices) + columns - 1) // columns
-    fig, axes = plt.subplots(rows, columns, figsize=(5 * columns, 4.5 * rows), squeeze=False)
+    fig, axes = plt.subplots(rows, columns, figsize=(5 * columns, 4.5 * rows),
+                             squeeze=False, layout="constrained")
     for panel, ax in enumerate(axes.flat):
         if panel >= len(indices):
             ax.set_visible(False)
@@ -109,15 +110,23 @@ def plot_wannier_orbitals(result, positions, cell, axis, visible_cells=2,
                             edgecolors="0.25", linewidths=.25, zorder=2)
         center = result.centers[n_wf, projected_axes]
         ax.scatter(*center, marker="x", c="black", s=55, zorder=3)
-        title = f"Wannier {n_wf + 1} · isovalue {percent:g}% of peak · shown weight {visible:.2f}%"
+        title = f"Wannier {n_wf + 1} · isovalue {percent:g}% of peak\nshown weight {visible:.2f}%"
         if outside > 1e-8:
-            title += f"\n{outside:.2f}% selected weight outside view; increase ± cells"
+            title += f"\n{outside:.2f}% selected weight outside view\nincrease ± cells"
         ax.set_title(title, fontsize=10)
         ax.set_aspect("equal")
+        # Collinear cells otherwise collapse the axes to a few pixels while
+        # the title and phase bar retain their normal text size. Pad only the
+        # displayed coordinate window; preserve equal scale and all data.
+        xmin, xmax = ax.get_xlim()
+        ymin, ymax = ax.get_ylim()
+        minimum_y_span = 0.5 * (xmax - xmin)
+        if ymax - ymin < minimum_y_span:
+            center_y = 0.5 * (ymin + ymax)
+            ax.set_ylim(center_y - minimum_y_span / 2, center_y + minimum_y_span / 2)
         ax.set_xlabel(f"{'xyz'[projected_axes[0]]} (Å)")
         ax.set_ylabel(f"{'xyz'[projected_axes[1]]} (Å)")
         fig.colorbar(points, ax=ax, fraction=.035, pad=.02, ticks=[-np.pi, 0, np.pi], label="Phase (rad)")
-    fig.tight_layout()
     return fig
 
 
