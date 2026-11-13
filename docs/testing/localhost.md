@@ -57,7 +57,7 @@ Missing app/dependency/structure importer is BLOCKED, not a plotting failure.
 ## TB01 — Finite noninteracting levels, orbitals and neighbor inspection
 
 1. Restore the finite fixture, t=`-2.7`, U empty, and click **Calculate & show
-   bands** once. In **Levels**, select the displayed energy reference explicitly
+   levels** once (the button says **bands** for a periodic model). In **Levels**, select the displayed energy reference explicitly
    and record it. For the unshifted/midgap reference expect levels
    **−2.7,+2.7 eV**, gap **5.4 eV**, tolerance 1e-8 eV.
 2. Open **Orbitals & spin**. Plot level indices 0 and 1 at the finite system.
@@ -146,6 +146,9 @@ scientific checks. Record unsupported diagnostics as unvalidated, not zero.
    orbital-isovalue/diameter and **Log hopping colors**. The threshold uses the
    global peak over computed cells before clipping the display. No coefficient
    renormalization is implied. Log colors do not change hopping values.
+   Collinear Wannier-orbital panels add vertical display space so titles, axes
+   and phase bars remain readable. Physical coordinates, equal axis scale and
+   coefficients are unchanged.
 7. Download the actual model ZIP. Independently audit its settings, carbon
    mapping, centers, coefficients, full/simplified H_R, logs and validation.
    Require `H(−R)=H(R)†`, finite matrices and reproduction of the stored bands.
