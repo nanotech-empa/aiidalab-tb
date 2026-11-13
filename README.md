@@ -228,3 +228,24 @@ scientific limitations. The portable regression suite is in `tests/`.
 
 See [the local manual suite](docs/testing/localhost.md) for small finite/1D,
 Hubbard, neighbor, Wannier and export cases, including current persistence limits.
+
+## Software attribution and scientific acknowledgements
+
+Please credit [aiidalab-tb](https://github.com/nanotech-empa/aiidalab-tb) and its
+[contributors](https://github.com/nanotech-empa/aiidalab-tb/graphs/contributors),
+and identify the release or immutable commit used. Existing author,
+contributor and funding acknowledgements remain authoritative.
+
+Package metadata declares MIT, but this revision has no top-level licence
+file. Confirm the applicable notices with the maintainers before copying
+or distributing code; this citation guidance does not supply a licence.
+
+For research using AiiDAlab, acknowledge its team and cite
+[both platform papers](https://github.com/nanotech-empa/.github/blob/main/CITATION_GUIDANCE.md#aiidalab). When AiiDA workflows or
+provenance also helped the research, follow the [AiiDA citation guidance](https://github.com/nanotech-empa/.github/blob/main/CITATION_GUIDANCE.md#aiida).
+
+Credit [PythTB](https://github.com/pythtb/pythtb) and its contributors for the underlying tight-binding and Wannier implementations, together with the methods used. Preserve the distinction between this app and its numerical dependencies.
+
+The [shared credit guide](https://github.com/nanotech-empa/.github/blob/main/CITATION_GUIDANCE.md) keeps software attribution, licence
+compliance and scientific citation requests separate. Scientific citation
+requests are not additional MIT licence conditions.
