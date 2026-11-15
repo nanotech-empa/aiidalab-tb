@@ -3,7 +3,6 @@
 import hashlib
 from pathlib import PurePath
 
-
 TEXT_STRUCTURE_SUFFIXES = (".xyz", ".extxyz", ".cif", ".pdb", ".mol", ".sdf", ".cdxml")
 
 
@@ -266,6 +265,73 @@ def make_adapter(app):
                 "calculation_run": False,
             }
 
+        def inspect_connectivity(self, max_bonds=100):
+            """Read the same hopping graph as the solver, without solving it."""
+            tb = app._build_tb()
+            adjacency = [set() for _ in range(tb.n)]
+            shells, shown = [], []
+            total = 0
+            for shell, hopping in sorted(tb.t_shell.items()):
+                bonds = tb.bonds_by_shell.get(shell, [])
+                coordination = [0] * tb.n
+                distances = []
+                for i, j, translation, distance in bonds:
+                    coordination[i] += 1
+                    coordination[j] += 1
+                    distances.append(float(distance))
+                    if hopping != 0:
+                        adjacency[i].add(j)
+                        adjacency[j].add(i)
+                    if len(shown) < max_bonds:
+                        shown.append(
+                            {
+                                "shell": int(shell),
+                                "i": int(i),
+                                "j": int(j),
+                                "cell_translation": [int(v) for v in translation],
+                                "distance_angstrom": float(distance),
+                            }
+                        )
+                total += len(bonds)
+                shells.append(
+                    {
+                        "shell": int(shell),
+                        "hopping_eV": float(hopping),
+                        "active": hopping != 0,
+                        "bonds_per_cell": len(bonds),
+                        "coordination_min": min(coordination),
+                        "coordination_max": max(coordination),
+                        "distance_min_angstrom": min(distances) if distances else None,
+                        "distance_max_angstrom": max(distances) if distances else None,
+                    }
+                )
+            components = None
+            if not tb.periodic:
+                remaining = set(range(tb.n))
+                components = 0
+                while remaining:
+                    components += 1
+                    pending = [remaining.pop()]
+                    while pending:
+                        new = adjacency[pending.pop()] & remaining
+                        remaining.difference_update(new)
+                        pending.extend(new)
+            return {
+                "revision": self._state()["revision"],
+                "carbon_sites": tb.n,
+                "source_atom_indices": list(tb.c_indices),
+                "index_convention": "Zero-based carbon-site i/j; source_atom_indices maps to original atoms.",
+                "periodic": bool(tb.periodic),
+                "shells": shells,
+                "bonds": shown,
+                "bond_count": total,
+                "bonds_truncated": total > len(shown),
+                "finite_connected_components": components,
+                "calculation_run": False,
+                "meaning": "Exact current TB builder connectivity. Zero hopping shells are inactive. "
+                "Connectivity is not a convergence or ground-state claim.",
+            }
+
         def register(self, registry):
             super().register(registry)
             revision = {"expected_revision": {"type": "string"}}
@@ -278,6 +344,15 @@ def make_adapter(app):
                     lambda **args: self.dispatch(lambda: handler(**args)),
                 )
 
+            add(
+                "pythtb_inspect_connectivity",
+                "Inspect the current solver's carbon hopping graph, shell counts, "
+                "distances, coordination and finite connected components without "
+                "running bands/SCF. Use after importing geometry or changing PBC/hoppings.",
+                {"max_bonds": {"type": "integer", "minimum": 1, "maximum": 500}},
+                [],
+                self.inspect_connectivity,
+            )
             add(
                 "pythtb_search_structures",
                 "Search the AiiDA structure database by label/description (empty query lists newest). Returns StructureData/CifData UUIDs; does not change the form.",
