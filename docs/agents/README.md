@@ -72,7 +72,15 @@ channels. For finite models inspect levels. `app_review_action` with
 requests the visible user action button. This runs the existing local callback,
 not an HPC job. Callback return is not convergence: inspect the resulting state,
 plots and SCF diagnostics. Large local calculations still consume resources.
-Orbital/band indices are zero-based. Signed amplitudes are meaningful only where
+Orbital/band indices are zero-based. Loading a structure or changing model/SCF
+settings defaults the orbital selector to the neutral half-filling HOMO/frontier
+and displays `N = ...` beside it. Count carbon pi sites, not hydrogens: plain TB
+has two electrons per spatial state; Hubbard indices include both spins. An odd
+plain-TB electron count gives a singly occupied frontier. For periodic models
+this is the nominal valence/frontier band at half filling, not proof of an
+insulating gap or an occupation calculation at each k-point. Users may choose
+another state; plotting the unchanged model preserves that selection.
+Signed amplitudes are meaningful only where
 the GUI permits them. Wannier postprocessing requires compatible calculated data;
 use its existing controls and inspect localization and truncation diagnostics.
 
