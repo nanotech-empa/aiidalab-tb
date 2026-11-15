@@ -76,12 +76,13 @@ def make_structure_selector():
     import aiidalab_widgets_base as awb
     import aiidalab_widgets_empa as awe
 
-    return awb.StructureManagerWidget(
-        importers=[
-            awb.StructureUploadWidget(title="Import from computer"),
-            awb.StructureBrowserWidget(title="AiiDA database"),
-            awe.CdxmlUploadWidget(title="CDXML"),
-        ],
+    importers = {
+        "file": awb.StructureUploadWidget(title="Import from computer"),
+        "database": awb.StructureBrowserWidget(title="AiiDA database"),
+        "cdxml": awe.CdxmlUploadWidget(title="CDXML"),
+    }
+    selector = awb.StructureManagerWidget(
+        importers=list(importers.values()),
         editors=[
             awb.BasicStructureEditor(title="Edit structure"),
             awb.BasicCellEditor(title="Edit cell"),
@@ -89,6 +90,9 @@ def make_structure_selector():
         storable=True,
         node_class="StructureData",
     )
+    # Explicit bindings to the existing GUI; no widget-tree discovery in chat.
+    selector.assistant_importers = importers
+    return selector
 
 
 def control_field(control, label):
@@ -320,6 +324,9 @@ class TightBindingApp(ipw.VBox):
         self._circle_size_link = tl.link((self.circle_size, "value"), (self.wannier_panel.circle_size, "value"))
         self.wannier_section = ipw.Accordion(children=[self.wannier_panel], selected_index=None)
         self.wannier_section.set_title(0, "Wannier post-processing — plot bands first")
+        from .openbis import OpenbisExportPanel
+
+        self.openbis_export = OpenbisExportPanel(self)
         self._build_control_tabs()
         super().__init__(
             children=[
@@ -333,6 +340,7 @@ class TightBindingApp(ipw.VBox):
                 self.info_out,
                 self.mfh_tabs,
                 self.wannier_section,
+                self.openbis_export,
             ],
             layout=ipw.Layout(width="100%", overflow="visible", grid_gap="12px"),
         )
@@ -350,6 +358,15 @@ class TightBindingApp(ipw.VBox):
         self.energy_reference.observe(self._invalidate_wannier, names="value")
         self._sync_neighbor_shell_controls()
         self._on_structure_change({"new": self.structure_selector.structure})
+        from .assistant import create_panel
+
+        self.assistant_panel = create_panel(self)
+        self.children = (*self.children, self.assistant_panel)
+
+    def close(self):
+        if getattr(self, "assistant_panel", None) is not None:
+            self.assistant_panel.close()
+        super().close()
 
     def _build_control_tabs(self):
         self.t_text.tooltip = "Signed hopping matrix elements in eV, ordered by neighbor shell; e.g. -2.7, 0, -0.27."
@@ -608,6 +625,8 @@ class TightBindingApp(ipw.VBox):
         self.scf_progress.description = "SCF 0%"
         self.scf_progress_text.value = ""
         self._real_space_plot = None
+        self._state["export_bands"] = {}
+        self._state["export_orbitals"] = {}
         self.wannier_panel.invalidate()
         self.wannier_panel.set_available(False)
         self.wannier_section.set_title(0, "Wannier post-processing — plot bands first")
@@ -857,8 +876,13 @@ class TightBindingApp(ipw.VBox):
     def _band_channels(self, model, k_vec, offset):
         if not model.spinful:
             energies = np.asarray(model.solve_ham(**({"k_pts": k_vec} if k_vec is not None else {})))
+            self._state["export_bands"] = {"energies_tb": energies.copy()}
             return [("TB", energies - offset, "black", "-")]
         up, down = spin_resolved_bands(model, k_vec)
+        self._state["export_bands"] = {
+            "energies_up": up.copy(),
+            "energies_down": down.copy(),
+        }
         channels = []
         if self.band_spin.value in {"both", "up"}:
             channels.append(("Spin up", up - offset, "tab:red", "-"))
@@ -903,6 +927,9 @@ class TightBindingApp(ipw.VBox):
                     path_text=self.k_path.value,
                 )
                 channels = self._band_channels(model, k_vec, offset)
+                self._state["export_bands"].update(
+                    k_points=np.array(k_vec), k_distance=np.array(k_dist)
+                )
                 self._state.update(
                     {
                         "last_k_vec": k_vec,
@@ -980,6 +1007,8 @@ class TightBindingApp(ipw.VBox):
                     k_vec=k_vec,
                     spinful=spinful,
                 )
+                key = f"orbital_b{int(self.band_index.value)}_k{ik if ik is not None else 0}"
+                self._state.setdefault("export_orbitals", {})[key] = psi.copy()
                 plot_orbital(
                     tb.atoms,
                     psi,

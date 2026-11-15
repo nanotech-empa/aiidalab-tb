@@ -40,6 +40,44 @@ def carbon_chain(axis=0, pbc=(True, True, True)):
     return Atoms("C2", positions=positions, cell=cell, pbc=pbc)
 
 
+@pytest.mark.parametrize("periodic", [False, True])
+def test_openbis_uses_saved_raw_bands_and_rejects_changed_inputs(
+    make_app, monkeypatch, periodic
+):
+    from aiidalab_tb.openbis import snapshot_arguments
+
+    app = make_app(carbon_chain(pbc=(periodic, False, False)))
+    app.n_kpts.value = 5
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    app._on_plot_bands(None)
+    expected = app._state["export_bands"]["energies_tb"].copy()
+    monkeypatch.setattr(
+        app, "_ensure_solution", lambda: pytest.fail("Export reran solver")
+    )
+    snapshot = snapshot_arguments(app)
+    np.testing.assert_array_equal(snapshot["arrays"]["energies_tb"], expected)
+    assert snapshot["payload"]["periodic"] is periodic
+    assert snapshot["payload"]["hubbard_u_ev"] is None
+    app.t_text.value = "-2.0"
+    with pytest.raises(ValueError, match="current model"):
+        snapshot_arguments(app)
+
+
+def test_openbis_keeps_both_mfh_spins_even_when_plot_shows_one(make_app, monkeypatch):
+    from aiidalab_tb.openbis import snapshot_arguments
+
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    app.u_text.value = "2.0"
+    app.band_spin.value = "up"
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    app._on_plot_bands(None)
+    snapshot = snapshot_arguments(app)
+    assert {"energies_up", "energies_down", "n_up", "n_dn", "spin_density"} <= set(
+        snapshot["arrays"]
+    )
+    assert "total_energy_proxy" in snapshot["payload"]["mean_field"]
+
+
 def selected_pbc(app):
     return tuple(checkbox.value for checkbox in app.pbc_checkboxes)
 
@@ -709,3 +747,26 @@ def test_scf_progress_solver_error_stops_running_status(make_app, monkeypatch):
     assert "SCF interrupted" in app.scf_progress_text.value
     assert "SCF running" not in app.scf_progress_text.value
     assert app._state["model"] is None
+
+
+def test_assistant_draft_is_visible_and_execution_requires_review(make_app, monkeypatch):
+    from aiidalab_tb.assistant import make_adapter
+    from aiidalab_ai_assistant.tools import ToolRegistry
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    adapter = make_adapter(app)
+    registry = ToolRegistry()
+    adapter.register(registry)
+    before = adapter.context()
+    assert not before['context']['result_current']
+    changed = registry.call('app_update_draft', {'expected_revision': before['revision'], 'fields': {'t_text': '-2.1'}})
+    assert app.t_text.value == '-2.1' and changed['status'] == 'draft_updated'
+    called=[]
+    monkeypatch.setattr(app, '_on_plot_bands', lambda: called.append(True))
+    args={'action':'calculate_bands_or_levels','expected_revision':adapter.context()['revision']}
+    registry.call('app_review_action',args)
+    pending=registry.call('app_execute_action',args)
+    assert not called and pending['status']=='awaiting_confirmation'
+    registry.approve(pending['action_id'])
+    assert called == [True]
+    app.t_text.value = 'invalid hopping'
+    assert adapter.context()['context']['validation_message']

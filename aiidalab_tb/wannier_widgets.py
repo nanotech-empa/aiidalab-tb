@@ -1,4 +1,5 @@
 """Notebook controls for PythTB Wannierization of the current 1D solution."""
+
 from __future__ import annotations
 
 import base64
@@ -317,6 +318,7 @@ class WannierPanel(ipw.VBox):
             self.simplified = {spin: simplify_wannier_model(result, self.hop_cutoff.value)
                                for spin, result in self.results.items()}
             content = export_results(self.results, self.source, self.hop_cutoff.value)
+            self.export_content = content
             encoded = base64.b64encode(content).decode("ascii")
             self.download.value = f'<a download="wannier-model.zip" href="data:application/zip;base64,{encoded}">Download full and simplified models, orbitals and validation (.zip)</a>'
             self._draw_all()
@@ -438,7 +440,6 @@ class WannierPanel(ipw.VBox):
             print(f"Showing {min(80, len(rows))} of {len(rows)} retained unique terms. "
                   "R=0, i=j are onsite energies. Hermitian partners are omitted here. "
                   "The download contains both full and simplified hopping matrices.")
-
 
     def _draw_network(self, *_):
         result = self._current()
