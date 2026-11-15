@@ -100,3 +100,21 @@ MODEL_HAMILTONIAN with explicit finite-tight-binding/Wannier model information.
 Do not invent a global gap to satisfy a field.
 For later lookup use openBIS identifiers or the recorded AiiDA source UUID;
 inspect stored metadata before comparing apparently similar models.
+
+
+## Verify a prepared hopping graph
+
+After loading geometry or editing boundaries/hoppings, use
+`pythtb_inspect_connectivity`. It reads the same builder as the solver, without
+solving bands or Hubbard SCF: carbon-site count, shell hopping values, distances,
+bonds per cell, coordination and finite connected components. Inspect the returned
+index convention and truncation flags. Inactive zero-hopping shells do not connect
+the finite graph. Periodic component counts are intentionally not inferred from
+the home-cell graph. Do not ask the user to manually inspect Neighbors when this
+tool can answer the connectivity question.
+
+For an explicitly requested finite benzene pi model, verify six carbon sites,
+six first-neighbour bonds, coordination two and one connected component before
+claiming a six-site ring. H atoms remain in the source geometry but are excluded
+from the pi Hamiltonian. Distinguish an analytic expectation for this ideal model
+from computed results; orbital degeneracy alone does not establish magnetism.

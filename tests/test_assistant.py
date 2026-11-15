@@ -13,7 +13,6 @@ from ase import Atoms
 
 from aiidalab_tb import assistant, widgets
 
-
 CDXML = """<CDXML BondLength="10"><page>
 <fragment id="f1"><n id="1" p="0 0" Element="6"/>
 <n id="2" p="10 0" Element="6"/><b id="b1" B="1" E="2" Order="1"/></fragment>
@@ -226,3 +225,40 @@ def test_cdxml_failure_never_claims_a_created_model(gui):
     )
     assert "error" in result
     assert app.structure_selector.structure is None
+
+
+def test_chat_reads_exact_ring_connectivity_without_solving(gui, monkeypatch):
+    from ase.build import molecule
+
+    app, adapter, registry = gui
+    app.structure_selector.input_structure = molecule("C6H6")
+    for checkbox in app.pbc_checkboxes:
+        checkbox.value = False
+    monkeypatch.setattr(app, "_on_plot_bands", lambda: pytest.fail("Must not solve"))
+    before = adapter.context()["revision"]
+    result = registry.call("pythtb_inspect_connectivity", {"max_bonds": 2})
+    assert "error" not in result, result
+    assert result["carbon_sites"] == 6
+    assert result["bond_count"] == 6
+    assert result["shells"][0]["coordination_min"] == 2
+    assert result["shells"][0]["coordination_max"] == 2
+    assert result["finite_connected_components"] == 1
+    assert result["bonds_truncated"] and len(result["bonds"]) == 2
+    assert not result["calculation_run"]
+    assert result["revision"] == before == adapter.context()["revision"]
+    app.t_text.value = "0"
+    inactive = registry.call("pythtb_inspect_connectivity", {})
+    assert inactive["finite_connected_components"] == 6
+    assert not inactive["shells"][0]["active"]
+
+
+def test_connectivity_rechecks_geometry_and_periodicity(gui):
+    app, adapter, registry = gui
+    assert "error" in registry.call("pythtb_inspect_connectivity", {})
+    edit(registry, "pythtb_import_structure", filename="pair.xyz", content=XYZ)
+    finite = registry.call("pythtb_inspect_connectivity", {})
+    assert finite["carbon_sites"] == 2 and finite["finite_connected_components"] == 1
+    edit(registry, "app_update_draft", fields={"pbc_a": True})
+    periodic = registry.call("pythtb_inspect_connectivity", {})
+    assert periodic["periodic"] and periodic["finite_connected_components"] is None
+    assert periodic["revision"] != finite["revision"]
