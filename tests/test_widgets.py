@@ -40,6 +40,58 @@ def carbon_chain(axis=0, pbc=(True, True, True)):
     return Atoms("C2", positions=positions, cell=cell, pbc=pbc)
 
 
+def test_homo_default_counts_pi_sites_and_combined_hubbard_states(make_app):
+    from ase.build import molecule
+
+    app = make_app(molecule("C6H6"))
+    assert app.band_index.value == 2
+    assert "HOMO is <b>N = 2</b>" in app.frontier_info.value
+    assert "zero-based" in app.frontier_info.value
+    assert app._state["model"] is None  # Setting the default does not solve a model.
+    app.u_text.value = "2.0"
+    assert app.band_index.value == 5
+    assert "both spins" in app.frontier_info.value
+    _, model, _ = app._ensure_solution()
+    energies, _ = widgets.get_state_vector(model, 5, None, spinful=True)
+    # Six pi electrons occupy six of twelve explicit spin states.
+    assert energies[app.band_index.value] == np.sort(energies)[5]
+    app.u_text.value = ""
+    assert app.band_index.value == 2
+
+
+def test_orbital_plot_starts_at_homo_and_preserves_manual_selection(make_app, monkeypatch):
+    from ase.build import molecule
+
+    app = make_app(molecule("C6H6"))
+    monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    plotted = []
+    monkeypatch.setattr(widgets, "plot_orbital", lambda atoms, psi, index, **kwargs: plotted.append(index))
+    app.btn_calculate.click()
+    assert app.band_index.value == 2
+    app.btn_orbital.click()
+    assert plotted == [2]
+    app.band_index.value = 3
+    app.btn_bands.click()
+    app.btn_orbital.click()
+    assert plotted == [2, 3]
+    assert "N = 2" in app.frontier_info.value
+    app.structure_selector.structure = None
+    assert app.band_index.value == 0
+    assert app.frontier_info.value == ""
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_odd_carbon_frontier_and_periodicity_label(make_app, periodic):
+    atoms = Atoms("C5", positions=[[i * 1.42, 0, 0] for i in range(5)],
+                  cell=[7.1, 10, 10], pbc=[periodic, False, False])
+    app = make_app(atoms)
+    assert app.band_index.value == 2
+    assert ("Valence/frontier band" if periodic else "HOMO (singly occupied)") in app.frontier_info.value
+    app.u_text.value = "2.0"
+    assert app.band_index.value == 4
+    assert "both spins" in app.frontier_info.value
+
+
 @pytest.mark.parametrize("periodic", [False, True])
 def test_openbis_uses_saved_raw_bands_and_rejects_changed_inputs(
     make_app, monkeypatch, periodic

@@ -196,6 +196,7 @@ class TightBindingApp(ipw.VBox):
             description="band",
             layout=ipw.Layout(width="150px"),
         )
+        self.frontier_info = ipw.HTML()
         self.k_index = ipw.BoundedIntText(
             value=0,
             min=0,
@@ -372,7 +373,10 @@ class TightBindingApp(ipw.VBox):
         self.t_text.tooltip = "Signed hopping matrix elements in eV, ordered by neighbor shell; e.g. -2.7, 0, -0.27."
         self.shell_tol.tooltip = "Distance tolerance used to identify separate neighbor shells."
         self.dist_tol.tooltip = "Maximum deviation from a shell distance when assigning its bonds."
-        self.band_index.tooltip = "Zero-based eigenstate index for the orbital plot."
+        self.band_index.tooltip = (
+            "Zero-based eigenstate index. Defaults to the half-filling HOMO/frontier; "
+            "Hubbard indices include both spin channels. You can select another state."
+        )
         self.k_index.tooltip = "Zero-based point index on the last calculated band path."
         self.signed.layout = ipw.Layout(width="auto")
         self.signed.description = "Show signed amplitude (Γ or finite system)"
@@ -441,7 +445,7 @@ class TightBindingApp(ipw.VBox):
 
         self.orbital_controls = control_section(
             "Orbital",
-            control_grid(control_field(self.band_index, "Band / level index"),
+            control_grid(ipw.VBox([control_field(self.band_index, "Band / level index"), self.frontier_info]),
                          control_field(self.k_index, "k-point index"),
                          control_field(self.orbital_weight, "Orbital isovalue (%)")),
             self.signed, self.btn_orbital,
@@ -649,7 +653,22 @@ class TightBindingApp(ipw.VBox):
             self.real_space_out.clear_output()
 
     def _reset_run_controls(self):
-        self.band_index.value = 0
+        atoms = self._current_atoms()
+        n_carbon = sum(symbol == "C" for symbol in atoms.get_chemical_symbols()) if atoms is not None else 0
+        self.frontier_info.value = ""
+        if n_carbon:
+            # Neutral pi model: one electron per C. Plain TB has two electrons
+            # per spatial state; Hubbard includes each spin state explicitly.
+            spinful = self._current_u() is not None
+            frontier = n_carbon - 1 if spinful else (n_carbon - 1) // 2
+            self.band_index.value = frontier
+            name = "Valence/frontier band" if periodic_dirs(atoms) else "HOMO"
+            if not spinful and n_carbon % 2 and not periodic_dirs(atoms):
+                name = "HOMO (singly occupied)"
+            convention = "zero-based; half filling" + ("; both spins" if spinful else "")
+            self.frontier_info.value = f"<small>{name} is <b>N = {frontier}</b> ({convention}).</small>"
+        else:
+            self.band_index.value = 0
         self.k_index.max = 0
         self.k_index.value = 0
 
