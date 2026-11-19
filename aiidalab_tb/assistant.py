@@ -121,6 +121,17 @@ def make_adapter(app):
             "result_current": current,
             "validation_message": message,
             "export_source_uuid": app.openbis_export.source_uuid,
+            "execution": {
+                "route": "native_aiida",
+                "selected_code_uuid": app.remote.code.value,
+                "selected_code_label": app.remote.code.label,
+                "threads": app.remote.threads.value,
+                "memory_mib": app.remote.memory.value,
+                "walltime_s": app.remote.walltime.value,
+                "loaded_result_uuid": app.remote.opened_uuid,
+                "model_job_uuid": app._state.get("model_job_uuid"),
+                "native_job_controls": "Review calculation / Submit once / Open result in the GUI",
+            },
             "structure_imports": list(importers),
         }
         if cdxml is not None:
@@ -139,8 +150,12 @@ def make_adapter(app):
         return result
 
     def calculate():
-        app._on_plot_bands()
-        return {"result_current": context()["result_current"]}
+        # The historical action name is retained for existing conversations.
+        # Plotting saved arrays must never become a hidden local solver/job.
+        app._on_plot_bands(None)
+        return {"result_current": context()["result_current"],
+                "calculation_run": False, "submitted": False,
+                "operation": "plot_saved_bands_or_levels"}
 
     def export():
         # Called on the notebook thread with the shared dispatch portal.
@@ -413,7 +428,8 @@ def make_adapter(app):
         "pythtb",
         fields,
         context=context,
-        actions={"calculate_bands_or_levels": calculate},
+        actions={"calculate_bands_or_levels": calculate,
+                 "plot_saved_bands_or_levels": calculate},
         prepare_export=export,
     )
 

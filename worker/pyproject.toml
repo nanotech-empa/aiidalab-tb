@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "empa-pythtb-worker"
+version = "0.1.0"
+description = "Native worker for the EMPA PythTB app's unchanged model solvers"
+requires-python = ">=3.12"
+license = {text = "MIT"}
+dependencies = ["numpy", "scipy", "ase>=3.24", "pythtb>=2.0"]
+
+[project.scripts]
+empa-tb-worker = "aiidalab_tb.native_driver:main"
+
+[tool.setuptools]
+packages = ["aiidalab_tb"]
+package-dir = {aiidalab_tb = "../aiidalab_tb"}

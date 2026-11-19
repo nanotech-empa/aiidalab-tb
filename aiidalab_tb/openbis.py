@@ -1,4 +1,4 @@
-"""Export the current stored local solution through the common openBIS UI."""
+"""Export stored native jobs or explicitly recorded notebook-local results."""
 
 from dataclasses import asdict
 from html import escape
@@ -10,6 +10,8 @@ import numpy as np
 
 def snapshot_arguments(app):
     state = app._state
+    if state.get("remote_result") is not None:
+        raise ValueError("A native result must be exported from its original AiiDA calculation.")
     if state.get("signature") != app._make_signature() or not state.get("export_bands"):
         raise ValueError(
             "Calculate and plot the current model before preparing an export."
@@ -97,13 +99,27 @@ class OpenbisExportPanel(ipw.VBox):
         for child in self.body.children:
             child.close()
         self.body.children = ()
+        self.source_uuid = None
         try:
-            from aiida_openbis.export import make_export_widget
-            from aiida_openbis.snapshots import save_snapshot
+            from aiida_openbis.export import make_export_widget, plan_export
 
-            uuid = save_snapshot(**snapshot_arguments(self.app))
+            state = self.app._state
+            native = state.get("remote_result") is not None
+            if native:
+                if (state.get("signature") != self.app._make_signature()
+                        or not state.get("model_job_uuid")):
+                    raise ValueError("Open the saved result matching the current model before export.")
+                uuid = str(state.get("native_result_uuid") or state["model_job_uuid"])
+                # Validate the original stored root through the common adapter.
+                # Do not replace a native calculation with a local snapshot.
+                plan_export(uuid)
+            else:
+                from aiida_openbis.snapshots import save_snapshot
+
+                uuid = save_snapshot(**snapshot_arguments(self.app))
             self.source_uuid = uuid
-            self.status.value = f"Saved local result: <code>{uuid}</code>. Review the destination and result cards below."
+            label = "Original native model/result" if native else "Recorded notebook-local result"
+            self.status.value = f"{label}: <code>{uuid}</code>. Review the destination and result cards below. Nothing has been published."
             self.body.children = (make_export_widget(uuid),)
         except ImportError:
             self.status.value = "Install the openBIS app with local-model export support to use this action."
@@ -115,7 +131,7 @@ class OpenbisExportPanel(ipw.VBox):
                 else ""
             )
             self.status.value = (
-                "Could not prepare the export. Calculate the current model and check the ELN connection."
+                "Could not open the export review. Open the current saved result, use the matching openBIS app and check the ELN connection."
                 + saved
             )
         finally:

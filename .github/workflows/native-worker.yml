@@ -1,0 +1,22 @@
+name: Native PythTB worker
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  numerical-and-builder:
+    runs-on: ubuntu-latest
+    env:
+      AIIDA_PATH: /tmp/empa-pythtb-ci
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e . pytest 'aiida-core==2.9.4' 'aiidalab-widgets-base==3.0.1' wheel
+      - run: python -m pytest -q tests/test_model.py tests/test_neighbors.py tests/test_remote_worker.py tests/test_remote_calculation.py tests/test_unified_execution.py tests/test_widgets.py
+      - name: Build the independent compute worker
+        run: python -m pip wheel --no-deps --wheel-dir dist ./worker

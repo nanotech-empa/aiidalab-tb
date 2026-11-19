@@ -67,11 +67,28 @@ proxy is not an ab-initio total energy. A plotted band path does not establish
 the global gap. Report unconverged SCF explicitly.
 
 For periodic models choose **k path**, point count/spacing and inspect both spin
-channels. For finite models inspect levels. `app_review_action` with
-`calculate_bands_or_levels` displays the exact current form; `app_execute_action`
-requests the visible user action button. This runs the existing local callback,
-not an HPC job. Callback return is not convergence: inspect the resulting state,
-plots and SCF diagnostics. Large local calculations still consume resources.
+channels. For finite models inspect levels. Calculations now use the same native
+AiiDA worker through `pythtb@computer`, where the computer can be localhost or a
+configured remote host such as Tigu. The chat context's `execution` reports the
+selected Code/resources, loaded result UUID and original model-job UUID. A Code
+registration is not proof that a scientific job has completed.
+
+Use the actual GUI **Review calculation → Submit once → Open / refresh result**
+for a new model/SCF. Changed inputs/resources invalidate review. The registered
+`plot_saved_bands_or_levels` action only plots saved results; the historical
+`calculate_bands_or_levels` alias has the SAME plot-only meaning and submits
+nothing. Never claim an HPC submission from that callback. If no saved result
+matches the draft, ask the user to review/submit through the existing GUI; do not
+invent an unregistered submission tool or fall back to notebook SCF. Inspect the
+actual saved convergence/iteration/residual rather than equating completion with
+convergence. Respect the agreed native-resource budget and one-job-at-a-time rule.
+
+For a requested orbital use **Review orbital job**, inspect the chosen Code and
+resources, **Submit once**, then **Open / refresh result** and **Plot orbital**.
+This native stage references the saved graph/MF densities and does not repeat SCF.
+Recompute off reopens identical stored requests. Reopen result UUIDs in a fresh
+page to inspect the same stored model rather than recalculating.
+
 Orbital/band indices are zero-based. Loading a structure or changing model/SCF
 settings defaults the orbital selector to the neutral half-filling HOMO/frontier
 and displays `N = ...` beside it. Count carbon pi sites, not hydrogens: plain TB
@@ -86,20 +103,37 @@ use its existing controls and inspect localization and truncation diagnostics.
 
 ## Export results to openBIS
 
-Calculate the current model first. Use `app_prepare_export` or **Prepare openBIS
-export**. This records the already-computed results in a provenance snapshot and
-opens the common review form. The recording step does not claim the solver ran
-inside AiiDA. It retains raw spin arrays, units, model settings, available orbital
-arrays and a cached Wannier archive. It does not rerun a solver.
+Open the saved result matching the current model first. Use `app_prepare_export`
+or **Prepare openBIS export**. For native PythTB jobs this opens the common review
+on the ORIGINAL model CalcJob UUID, including orbital and Wannier jobs with exact stored
+reference-result/request links. It does not create a replacement local snapshot,
+rerun SCF, evaluate orbitals or fetch files from remote scratch.
 
-Choose project and collection, inspect result cards and linked structure, then
-use **Export**. Only that action publishes. Repeating preparation of identical
-results reuses the source UUID. Periodic bands use BAND_STRUCTURE, mean-field
-charge/spin data use CHARGE_ANALYSIS, and finite/Wannier model results reuse
-MODEL_HAMILTONIAN with explicit finite-tight-binding/Wannier model information.
-Do not invent a global gap to satisfy a field.
-For later lookup use openBIS identifiers or the recorded AiiDA source UUID;
-inspect stored metadata before comparing apparently similar models.
+Review the original model and related orbital/Wannier UUIDs, Code/computer and worker
+fingerprint, effective geometry/PBC, raw energies, spin channels and convergence.
+The model's effective periodicity can differ from its original input structure:
+retain both identities rather than silently rewriting the source. Unknown software
+versions or global gaps must not be inferred from the notebook environment or a
+sampled path. Orbital site coefficients are not volumetric cubes.
+
+Choose project and collection and inspect the existing common result cards and
+previews. Only **Export** publishes. Native periodic bands use BAND_STRUCTURE,
+MFH charge/spin uses CHARGE_ANALYSIS, finite levels and separately stored orbital
+jobs use MODEL_HAMILTONIAN. Each main CalcJob retains its own single-root archive
+and scalar WFMS_UUID; repeating preparation reuses the original scientific UUIDs.
+The matching openBIS adapter is required; an unavailable connection is not a
+successful export, and preparation must never be described as publication.
+
+Wannier follows the same native Code route: open the saved periodic model,
+choose its window/localization controls, click **Review Wannier job**, then
+**Submit once** and **Open / refresh result**. This reuses the saved mean field;
+no SCF is repeated. Inspect localization convergence, full/simplified band
+validation and the downloaded ZIP. Changing the hopping cutoff changes the
+reduced model and requires a newly reviewed native postprocessing request.
+The exporter keeps the selected original Wannier job UUID and its exact parent
+inputs, worker identity, settings and diagnostics. It does not describe this as
+a notebook-local snapshot. Earlier recorded local snapshots remain readable.
+For lookup use exact source UUIDs/openBIS identifiers.
 
 
 ## Verify a prepared hopping graph

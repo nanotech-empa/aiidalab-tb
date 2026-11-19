@@ -32,6 +32,36 @@ def make_app(monkeypatch):
         app.close()
 
 
+
+def load_computed_result(app):
+    """Prepare a stored-result unit fixture outside the GUI's calculation path."""
+    import io
+    import json
+    from aiidalab_tb.remote_worker import solve, load_result
+    request = app._remote_request()
+    summary, arrays = solve(request)
+    buffer = io.BytesIO()
+    np.savez_compressed(buffer, summary=np.asarray(json.dumps(summary)), **arrays)
+    blob = buffer.getvalue()
+    app._unit_reference = (request, blob)
+    app.remote.opened_uuid = "unit-model-result"
+    app._load_remote_result(request, load_result(io.BytesIO(blob), request))
+    return app._ensure_solution()
+
+
+def load_orbital_fixture(app):
+    import io
+    import json
+    from aiidalab_tb.remote_worker import PROTOCOL, engine_identity, request_identity, solve_orbital
+    base, blob = app._unit_reference
+    request = {"protocol": PROTOCOL, "engine_sha256": engine_identity(), "operation": "orbital",
+               "reference_uuid": "unit-model-result", "base_request": base,
+               "base_request_sha256": request_identity(base),
+               "band_index": app.band_index.value, "k_index": app.k_index.value}
+    summary, arrays = solve_orbital(request, io.BytesIO(blob))
+    app._state["remote_result"] = (summary, arrays)
+
+
 def carbon_chain(axis=0, pbc=(True, True, True)):
     positions = np.zeros((2, 3))
     positions[1, axis] = 1.42
@@ -51,7 +81,7 @@ def test_homo_default_counts_pi_sites_and_combined_hubbard_states(make_app):
     app.u_text.value = "2.0"
     assert app.band_index.value == 5
     assert "both spins" in app.frontier_info.value
-    _, model, _ = app._ensure_solution()
+    _, model, _ = load_computed_result(app)
     energies, _ = widgets.get_state_vector(model, 5, None, spinful=True)
     # Six pi electrons occupy six of twelve explicit spin states.
     assert energies[app.band_index.value] == np.sort(energies)[5]
@@ -66,12 +96,14 @@ def test_orbital_plot_starts_at_homo_and_preserves_manual_selection(make_app, mo
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
     plotted = []
     monkeypatch.setattr(widgets, "plot_orbital", lambda atoms, psi, index, **kwargs: plotted.append(index))
-    app.btn_calculate.click()
+    load_computed_result(app)
     assert app.band_index.value == 2
+    load_orbital_fixture(app)
     app.btn_orbital.click()
     assert plotted == [2]
     app.band_index.value = 3
     app.btn_bands.click()
+    load_orbital_fixture(app)
     app.btn_orbital.click()
     assert plotted == [2, 3]
     assert "N = 2" in app.frontier_info.value
@@ -101,11 +133,13 @@ def test_openbis_uses_saved_raw_bands_and_rejects_changed_inputs(
     app = make_app(carbon_chain(pbc=(periodic, False, False)))
     app.n_kpts.value = 5
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
-    app._on_plot_bands(None)
+    load_computed_result(app)
     expected = app._state["export_bands"]["energies_tb"].copy()
     monkeypatch.setattr(
         app, "_ensure_solution", lambda: pytest.fail("Export reran solver")
     )
+    # This case retains the explicitly notebook-local snapshot contract.
+    app._state.pop("remote_result")
     snapshot = snapshot_arguments(app)
     np.testing.assert_array_equal(snapshot["arrays"]["energies_tb"], expected)
     assert snapshot["payload"]["periodic"] is periodic
@@ -122,7 +156,9 @@ def test_openbis_keeps_both_mfh_spins_even_when_plot_shows_one(make_app, monkeyp
     app.u_text.value = "2.0"
     app.band_spin.value = "up"
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
-    app._on_plot_bands(None)
+    load_computed_result(app)
+    # A true native result uses its original CalcJob instead (covered separately).
+    app._state.pop("remote_result")
     snapshot = snapshot_arguments(app)
     assert {"energies_up", "energies_down", "n_up", "n_dn", "spin_density"} <= set(
         snapshot["arrays"]
@@ -168,7 +204,7 @@ def test_override_reaches_model_and_changes_chain_spectrum(make_app, axis):
     for index, checkbox in enumerate(app.pbc_checkboxes):
         checkbox.value = index == axis
 
-    tb, model, mf = app._ensure_solution()
+    tb, model, mf = load_computed_result(app)
     assert tb.periodic_dirs == [axis]
     assert tb.atoms.pbc.tolist() == [index == axis for index in range(3)]
     assert mf is None
@@ -179,7 +215,7 @@ def test_override_reaches_model_and_changes_chain_spectrum(make_app, axis):
     assert app._ensure_solution()[0] is tb
 
     app.pbc_checkboxes[axis].value = False
-    finite_tb, finite_model, _ = app._ensure_solution()
+    finite_tb, finite_model, _ = load_computed_result(app)
     assert finite_tb is not tb
     assert finite_tb.periodic_dirs == []
     np.testing.assert_allclose(np.sort(finite_model.solve_ham()), [-2.7, 2.7])
@@ -192,7 +228,7 @@ def test_pbc_change_clears_previous_solution_and_k_path(make_app, monkeypatch):
     app = make_app(carbon_chain(pbc=(True, False, False)))
     app.n_kpts.value = 5
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
-    app._on_plot_bands(None)
+    load_computed_result(app)
     assert app._state["tb"] is not None
     assert app._state["last_k_vec"] is not None
     app.band_index.value = 1
@@ -292,7 +328,7 @@ def test_sampling_change_clears_solution_and_exact_plot_count(make_app, monkeypa
     atoms.cell[0] = [17, 0, 0]
     app = make_app(atoms)
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
-    app._on_plot_bands(None)
+    load_computed_result(app)
     assert len(app._state["last_k_vec"]) == app.n_kpts.value == 38
     assert app._state["model"] is not None
     app.k_index.value = 10
@@ -300,7 +336,7 @@ def test_sampling_change_clears_solution_and_exact_plot_count(make_app, monkeypa
     assert app._state["model"] is None
     assert app._state["last_k_vec"] is None
     assert app.k_index.value == app.k_index.max == 0
-    app._on_plot_bands(None)
+    load_computed_result(app)
     assert len(app._state["last_k_vec"]) == 41
     assert app.k_index.max == 40
 
@@ -314,7 +350,7 @@ def test_invalid_spacing_is_reported_and_recovers(make_app, spacing):
         app._ensure_solution()
     app.k_spacing.value = 0.01
     assert app._sampling_error is None
-    assert app._ensure_solution()[0] is not None
+    assert load_computed_result(app)[0] is not None
 
 
 def test_sampling_control_handles_invalid_path_and_finite_geometry(make_app):
@@ -353,7 +389,7 @@ def test_neighbor_view_does_not_run_solver_or_replace_band_plot(make_app, monkey
     app.n_kpts.value = 5
     app.u_text.value = "3.0"
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
-    app._on_plot_bands(None)
+    load_computed_result(app)
     model = app._state["model"]
     assert model is not None
     app.plot_out.append_stdout("existing band plot")
@@ -396,13 +432,13 @@ def test_scf_threshold_reaches_solver_and_invalidates_solution(make_app, periodi
     app.u_text.value = "3.24"
     app.n_kpts.value = 5
     assert not app.scf_tol.disabled
-    _, model, mf = app._ensure_solution()
+    _, model, mf = load_computed_result(app)
     assert mf.converged
     assert mf.tolerance == 1e-5
     assert mf.density_change < 1e-5
     app.scf_tol.value = 1e-7
     assert app._state["model"] is None
-    _, tighter_model, tighter = app._ensure_solution()
+    _, tighter_model, tighter = load_computed_result(app)
     assert tighter_model is not model
     assert tighter.converged
     assert tighter.tolerance == 1e-7
@@ -432,7 +468,7 @@ def test_scf_step_limit_reaches_solver_and_invalidates_results(make_app, periodi
     app.scf_tol.value = 1e-7
     assert not app.scf_max_iter.disabled
     app.scf_max_iter.value = 1
-    _, model, stopped = app._ensure_solution()
+    _, model, stopped = load_computed_result(app)
     assert not stopped.converged
     assert stopped.n_iter == 1
     app.wannier_panel.results = {"old": object()}
@@ -442,7 +478,7 @@ def test_scf_step_limit_reaches_solver_and_invalidates_results(make_app, periodi
     assert app._state["model"] is None
     assert not app.wannier_panel.results
     assert "maximum 1000 iterations" in app.hubbard_info.value
-    _, new_model, converged = app._ensure_solution()
+    _, new_model, converged = load_computed_result(app)
     assert new_model is not model
     assert converged.converged
     assert 1 < converged.n_iter <= 1000
@@ -466,7 +502,7 @@ def test_energy_reference_centers_half_filled_dimer_without_resolving(make_app, 
         widgets.plt.close("all")
 
     monkeypatch.setattr(widgets.plt, "show", capture)
-    app._on_plot_bands(None)
+    load_computed_result(app)
     model = app._state["model"]
     assert model is not None
     centered, label = plots[-1]
@@ -504,12 +540,15 @@ def test_wannier_postprocessing_requires_bands_and_cutoff_does_not_resolve(make_
     atoms.cell[0] = [10, 0, 0]
     app = make_app(atoms)
     panel = app.wannier_panel
+    # Exercise the retained standalone presentation API. The app itself uses
+    # native Review/Submit, covered by test_remote_wannier and remote-panel tests.
+    panel.review_native = None
     assert panel.run.disabled
     with pytest.raises(ValueError, match="Plot bands"):
         app._wannier_inputs()
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
     app.n_kpts.value = 5
-    app._on_plot_bands(None)
+    load_computed_result(app)
     assert not panel.run.disabled
     source_model = app._state["model"]
     panel.n_wannier.value = 2
@@ -600,10 +639,12 @@ def test_unconverged_hubbard_is_not_wannierized(make_app, monkeypatch):
     app.u_text.value = "3.24"
     app.n_kpts.value = 5
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
-    app._on_plot_bands(None)
+    load_computed_result(app)
     app._state["mf"].converged = False
+    app.remote.code.options = [("Reviewed native worker", "worker-uuid")]
+    app.remote.code.value = "worker-uuid"
     app.wannier_panel._on_run(None)
-    assert "Converge the Hubbard" in app.wannier_panel.status.value
+    assert "Converge the saved Hubbard" in app.remote.status.value
     assert not app.wannier_panel.results
 
 
@@ -612,6 +653,9 @@ def test_real_space_percent_redraws_cached_result_without_scf(make_app, monkeypa
     app = make_app(carbon_chain(pbc=(False, False, False)))
     app.u_text.value = "3.24"
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
+    load_computed_result(app)
+    if kind == "orbital":
+        load_orbital_fixture(app)
     if kind == "spin":
         app._on_plot_spin(None)
     else:
@@ -679,11 +723,12 @@ def test_plot_actions_select_their_tab_and_keep_outputs_separate(make_app, monke
     monkeypatch.setattr(ipw.Output, "__enter__", lambda output: entered.append(output))
     monkeypatch.setattr(ipw.Output, "__exit__", lambda *args: None)
     monkeypatch.setattr(widgets.plt, "show", lambda: widgets.plt.close("all"))
-    app.btn_calculate.click()
+    load_computed_result(app)
     assert app.mfh_tabs.selected_index == 1
     assert app.plot_out in entered and app.real_space_out not in entered
     model = app._state["model"]
     assert model is not None
+    load_orbital_fixture(app)
     for plot in [app._on_plot_spin, app._on_plot_orbital]:
         entered.clear()
         plot(None)
@@ -703,7 +748,7 @@ def test_plot_actions_select_their_tab_and_keep_outputs_separate(make_app, monke
 
 def test_hubbard_edit_clears_both_persistent_plot_outputs(make_app, monkeypatch):
     app = make_app(carbon_chain(pbc=(False, False, False)))
-    app._ensure_solution()
+    load_computed_result(app)
     cleared = []
     monkeypatch.setattr(app.plot_out, "clear_output", lambda **kwargs: cleared.append("bands"))
     monkeypatch.setattr(app.real_space_out, "clear_output", lambda **kwargs: cleared.append("real_space"))
@@ -724,81 +769,55 @@ def test_compact_band_toolbar_and_isovalue_defaults(make_app):
     assert app.scf_progress_panel.layout.display == "none"
 
 
-def test_scf_progress_reports_deciles_then_actual_early_convergence(make_app, monkeypatch):
-    from types import SimpleNamespace
+def test_completed_result_reports_actual_iteration_and_residual(make_app):
     app = make_app(carbon_chain(pbc=(True, False, False)))
     app.u_text.value = "3.24"
-    app.scf_max_iter.value = 200
     app.n_kpts.value = 5
-    reports = []
-    app.scf_progress_text.observe(lambda change: reports.append(change["new"]), names="value")
-
-    def solve(tb, *, progress_callback, **kwargs):
-        assert app.scf_progress_panel.layout.display != "none"
-        assert "Starting SCF" in reports[-1]
-        for step in range(1, 43):
-            progress_callback(step, 0.1 / step)
-            if step == 20:
-                assert app.scf_progress.value == 20
-                assert "10%" in app.scf_progress.description
-                assert "5.000e-03" in app.scf_progress_text.value
-        return SimpleNamespace(n_iter=42, density_change=9.112e-6, converged=True,
-                               n_up=np.full(tb.n, 0.5), n_dn=np.full(tb.n, 0.5))
-
-    monkeypatch.setattr(widgets, "solve_hubbard_mean_field_periodic", solve)
-    app._ensure_solution()
-    assert len(reports) == 5  # start, first step, 10%, 20%, converged
-    assert "20/200 steps (10% of limit)" in reports[2]
-    assert "40/200 steps (20% of limit)" in reports[3]
-    assert "42/200 steps (21% of limit)" in reports[-1]
-    assert "max Δn = 9.112e-06" in reports[-1]
-    assert "target &lt; 1.000e-05" in reports[-1]
-    assert app.scf_progress.value == 42
+    _, _, mf = load_computed_result(app)
+    assert mf.converged
+    assert app.scf_progress.value == mf.n_iter
+    assert f"{mf.density_change:.3e}" in app.scf_progress_text.value
     assert app.scf_progress.bar_style == "success"
     app._ensure_solution()
-    assert len(reports) == 5  # cached solution does not start a new bar
     app.scf_tol.value = 1e-6
     assert app.scf_progress_panel.layout.display == "none"
     assert app.scf_progress_text.value == ""
 
 
+
 @pytest.mark.parametrize("periodic", [False, True])
-def test_scf_progress_real_solver_limit_and_convergence(make_app, periodic):
+def test_completed_scf_limit_and_convergence_are_preserved(make_app, periodic):
     app = make_app(carbon_chain(pbc=(periodic, False, False)))
     app.n_kpts.value = 5
     app.u_text.value = "3.24"
     app.scf_max_iter.value = 1
-    _, _, stopped = app._ensure_solution()
+    _, _, stopped = load_computed_result(app)
     assert not stopped.converged
-    assert app.scf_progress.description == "SCF 100%"
     assert app.scf_progress.bar_style == "warning"
     assert "Not converged" in app.scf_progress_text.value
-    assert f"{stopped.density_change:.3e}" in app.scf_progress_text.value
     app.scf_max_iter.value = 200
-    _, _, converged = app._ensure_solution()
+    _, _, converged = load_computed_result(app)
     assert converged.converged
     assert app.scf_progress.value == converged.n_iter < 200
     assert app.scf_progress.bar_style == "success"
     app.u_text.value = ""
-    app._ensure_solution()
+    load_computed_result(app)
     assert app.scf_progress_panel.layout.display == "none"
 
 
-def test_scf_progress_solver_error_stops_running_status(make_app, monkeypatch):
+
+def test_gui_never_starts_scf_when_no_saved_result_is_open(make_app, monkeypatch):
     app = make_app(carbon_chain(pbc=(False, False, False)))
     app.u_text.value = "3.24"
-
-    def fail(*args, progress_callback, **kwargs):
-        progress_callback(20, 0.005)
-        raise RuntimeError("solver failed")
-    monkeypatch.setattr(widgets.NanoGrapheneTB, "solve_hubbard_mean_field", fail)
-    with pytest.raises(RuntimeError, match="solver failed"):
+    monkeypatch.setattr(widgets.NanoGrapheneTB, "solve_hubbard_mean_field",
+                        lambda *a, **k: pytest.fail("GUI must not run SCF"))
+    with pytest.raises(ValueError, match="Review and submit"):
         app._ensure_solution()
-    assert app.scf_progress.bar_style == "danger"
-    assert app.scf_progress.value == 20
-    assert "SCF interrupted" in app.scf_progress_text.value
-    assert "SCF running" not in app.scf_progress_text.value
+    app.btn_bands.click()
+    app.btn_spin.click()
+    app.btn_orbital.click()
     assert app._state["model"] is None
+
 
 
 def test_assistant_draft_is_visible_and_execution_requires_review(make_app, monkeypatch):
@@ -813,7 +832,7 @@ def test_assistant_draft_is_visible_and_execution_requires_review(make_app, monk
     changed = registry.call('app_update_draft', {'expected_revision': before['revision'], 'fields': {'t_text': '-2.1'}})
     assert app.t_text.value == '-2.1' and changed['status'] == 'draft_updated'
     called=[]
-    monkeypatch.setattr(app, '_on_plot_bands', lambda: called.append(True))
+    monkeypatch.setattr(app, '_on_plot_bands', lambda _: called.append(True))
     args={'action':'calculate_bands_or_levels','expected_revision':adapter.context()['revision']}
     registry.call('app_review_action',args)
     pending=registry.call('app_execute_action',args)
@@ -822,3 +841,53 @@ def test_assistant_draft_is_visible_and_execution_requires_review(make_app, monk
     assert called == [True]
     app.t_text.value = 'invalid hopping'
     assert adapter.context()['context']['validation_message']
+def test_tigu_review_resources_and_double_click_do_not_submit_twice(make_app, monkeypatch):
+    from aiidalab_tb import remote_services
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    app.remote.code.options = [("Tigu worker", "reviewed-code")]
+    app.remote.code.value = "reviewed-code"
+    calls = []
+    monkeypatch.setattr(remote_services, "check_request_code", lambda *_: None)
+    monkeypatch.setattr(remote_services, "submit_request",
+                        lambda *args: (calls.append(args) or "saved-result-uuid", False))
+    app.remote._review()
+    assert not app.remote.submit.disabled
+    app.remote.memory.value += 1
+    assert app.remote.submit.disabled
+    app.remote._review()
+    app.remote.submit.click()
+    app.remote.submit.click()
+    assert len(calls) == 1 and app.remote.uuid.value == "saved-result-uuid"
+    assert app.remote.submit.disabled
+    app.close()
+
+
+def test_tigu_mode_never_falls_back_to_local_scf(make_app, monkeypatch):
+    app = make_app(carbon_chain(pbc=(False, False, False)))
+    app.u_text.value = "2.0"
+    monkeypatch.setattr(app, "_build_tb", lambda: pytest.fail("No local solver/graph search"))
+    with pytest.raises(ValueError, match="never starts a local solver"):
+        app._ensure_solution()
+    app.close()
+
+
+def test_reopen_tigu_result_plots_stored_bands_without_diagonalization(make_app, monkeypatch, tmp_path):
+    import json
+    from aiidalab_tb.remote_worker import solve, load_result
+    from aiidalab_tb import widgets
+    app = make_app(carbon_chain(pbc=(True, False, False)))
+    request = app._remote_request()
+    summary, arrays = solve(request)
+    path = tmp_path / "result.npz"
+    np.savez_compressed(path, summary=np.asarray(json.dumps(summary)), **arrays)
+    result = load_result(path, request)
+    fresh = make_app(carbon_chain(pbc=(False, False, False)))
+    monkeypatch.setattr(widgets.plt, "show", lambda: None)
+    monkeypatch.setattr(fresh, "_build_tb", lambda: pytest.fail("Do not rebuild the remote graph"))
+    monkeypatch.setattr(result[3], "solve_ham", lambda *a, **kw: pytest.fail("Do not recalculate remote bands"))
+    fresh._load_remote_result(request, result)
+    np.testing.assert_allclose(fresh._state["export_bands"]["energies_tb"], arrays["band_energies"])
+    assert fresh._state["signature"] == fresh._make_signature()
+    assert fresh._state["last_k_vec"] is not None
+    app.close()
+    fresh.close()
