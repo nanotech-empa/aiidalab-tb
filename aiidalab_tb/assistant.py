@@ -334,6 +334,14 @@ def make_adapter(app):
 
         def register(self, registry):
             super().register(registry)
+            from aiidalab_ai_assistant.structure_editor import StructureEditorTools
+
+            self.editor_tools = StructureEditorTools(
+                self, lambda: app.structure_selector.structure,
+                lambda atoms: setattr(app.structure_selector, "structure", atoms),
+                lambda: app.structure_selector.viewer.selection,
+            )
+            self.editor_tools.register(registry)
             revision = {"expected_revision": {"type": "string"}}
 
             def add(name, description, properties, required, handler):

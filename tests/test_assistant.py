@@ -262,3 +262,29 @@ def test_connectivity_rechecks_geometry_and_periodicity(gui):
     periodic = registry.call("pythtb_inspect_connectivity", {})
     assert periodic["periodic"] and periodic["finite_connected_components"] is None
     assert periodic["revision"] != finite["revision"]
+
+
+def test_shared_editor_changes_real_selector_without_solving(gui, monkeypatch):
+    app, adapter, registry = gui
+    app.structure_selector.input_structure = Atoms("CCC", positions=[[0, 0, 0], [-.7, 1.21, 0], [-.7, -1.21, 0]])
+    monkeypatch.setattr(app, "_on_plot_bands", lambda: pytest.fail("Draft edit must not solve"))
+    state = registry.call("structure_editor_inspect", {})
+    preview = registry.call("structure_editor_preview", {
+        "operation": "add", "indices": [1], "group": "Methylene =CH2",
+        "direction": [1, 0, 0], "expected_revision": state["revision"],
+    })
+    assert "error" not in preview, preview
+    assert len(app.structure_selector.structure) == 3
+    adapter._review = ("calculate_bands_or_levels", adapter.context()["revision"])
+    result = registry.call("structure_editor_apply", {
+        "preview_id": preview["preview_id"], "expected_revision": state["revision"],
+    })
+    assert "error" not in result, result
+    assert len(app.structure_selector.structure) == 6
+    assert adapter._review is None
+    atoms = app.structure_selector.structure
+    pair = atoms.positions[-1] - atoms.positions[-2]
+    assert abs(pair[1]) < 1e-10
+    assert np.allclose(app.structure_selector.viewer.structure.positions, atoms.positions)
+    restored = registry.call("structure_editor_undo", {"expected_revision": result["revision"]})
+    assert "error" not in restored and len(app.structure_selector.structure) == 3
