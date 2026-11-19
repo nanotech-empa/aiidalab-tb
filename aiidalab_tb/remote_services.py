@@ -1,7 +1,6 @@
 """Short-lived AiiDA access for native PythTB jobs on any configured computer."""
 
 import hashlib
-from io import BytesIO
 import json
 import shutil
 import tempfile
@@ -9,7 +8,7 @@ import tempfile
 from .remote_worker import PROTOCOL, engine_identity, load_result, request_identity
 
 
-def check_code(code):
+def check_code(code, request=None):
     computer = code.computer
     from aiida import orm
     user = orm.User.collection.get_default()
@@ -23,16 +22,15 @@ def check_code(code):
         raise ValueError("The worker does not match this app's reviewed numerical source.")
     if not {"solve", "orbital", "wannier"} <= set(identity.get("capabilities", [])):
         raise ValueError("Select a complete native PythTB worker supporting models, orbitals and Wannier.")
+    if request is not None and request.get("operation") == "wannier":
+        expected = request["postprocess_engine_sha256"]
+        if code.base.extras.get("pythtb_worker", {}).get("postprocess_engine_sha256") != expected:
+            raise ValueError("Select the Code built from this reviewed Wannier implementation.")
 
 
 def check_request_code(code_uuid, request):
     from aiida import orm
-    code = orm.load_code(code_uuid)
-    check_code(code)
-    if request.get("operation") == "wannier":
-        expected = request["postprocess_engine_sha256"]
-        if code.base.extras.get("pythtb_worker", {}).get("postprocess_engine_sha256") != expected:
-            raise ValueError("Select the Code built from this reviewed Wannier implementation.")
+    check_code(orm.load_code(code_uuid), request)
 
 
 def available_codes():
@@ -72,8 +70,7 @@ def submit_request(code_uuid, request, threads, memory_mib, walltime, recompute=
 
     options = resource_options(threads, memory_mib, walltime)
     code = orm.load_code(code_uuid)
-    check_code(code)
-    check_request_code(code_uuid, request)
+    check_code(code, request)
     code.computer.get_scheduler().create_job_resource(**options["resources"])
     if request["engine_sha256"] != engine_identity():
         raise ValueError("The reviewed app source changed; review again.")
