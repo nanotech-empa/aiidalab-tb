@@ -822,7 +822,7 @@ def test_gui_never_starts_scf_when_no_saved_result_is_open(make_app, monkeypatch
 
 def test_assistant_draft_is_visible_and_execution_requires_review(make_app, monkeypatch):
     from aiidalab_tb.assistant import make_adapter
-    from aiidalab_ai_assistant.tools import ToolRegistry
+    ToolRegistry = pytest.importorskip("aiidalab_ai_assistant.tools").ToolRegistry
     app = make_app(carbon_chain(pbc=(False, False, False)))
     adapter = make_adapter(app)
     registry = ToolRegistry()
