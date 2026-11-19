@@ -8,6 +8,7 @@ dist/
 # Jupyter-generated copies and widget checkpoints
 .ipynb_checkpoints/
 /tb-[0-9]*.ipynb
+/PythTB_widgets_corrected-[0-9]*.ipynb
 # Local environment files
 .env
 .venv/
