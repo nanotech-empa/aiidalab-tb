@@ -24,54 +24,7 @@ from .visualization import (
     weight_percent,
 )
 from .wannier import wannierize, simplify_wannier_model
-
-
-def export_results(results, source, cutoff):
-    """Return a portable archive of matrices, orbital coefficients and metadata."""
-    output = io.BytesIO()
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("README.txt", (
-            "PythTB Wannier reduced models. Energies in eV; positions in angstrom.\n"
-            "H_R[R,i,j] = <w_i,0|H|w_j,R>; H(k) = sum_R H_R exp(2*pi*i*k*R).\n"
-            "Both R and -R are exported, with H(-R)=H(R).dagger. Do not add them twice.\n"
-            "coefficients[R,n,i] is Wannier orbital n's amplitude on carbon i in cell R.\n"
-            "Fourier translations use NumPy FFT order; use the supplied R array.\n"
-            "H_R retains all computed hoppings; H_R_simplified applies the metadata cutoff.\n"
-            "Onsite terms diag(H_R at R=0) are preserved at every cutoff.\n"
-            "Hubbard results describe the supplied, fixed mean-field solution.\n"
-            "No effective Hubbard interaction has been computed.\n"
-        ))
-        for spin, result in results.items():
-            _, simplified_hops, simplified_bands = simplify_wannier_model(result, cutoff)
-            data = io.BytesIO()
-            np.savez_compressed(data, R=result.translations, H_R=result.hoppings,
-                                H_R_simplified=simplified_hops, simplified_bands=simplified_bands,
-                                coefficients=result.coefficients, centers=result.centers,
-                                periodic_spreads=result.spreads,
-                                atom_positions=np.asarray(source["atom_positions"]),
-                                cell=np.asarray(source["cell"]),
-                                periodic_axis=source["periodic_axis"],
-                                carbon_input_indices=np.asarray(source["carbon_input_indices"]),
-                                k_validation=result.check_k,
-                                original_bands=result.original_bands,
-                                reduced_bands=result.reduced_bands)
-            archive.writestr(f"{spin}/model.npz", data.getvalue())
-            metadata = dict(source, spin=spin, hopping_cutoff_eV=cutoff, energy_window_eV=result.window,
-                            frozen_window_eV=result.frozen_window,
-                            trial_carbon_indices=result.trial_sites.tolist(),
-                            selected_band_indices=None if result.band_indices is None else result.band_indices.tolist(),
-                            validation=result.metrics)
-            archive.writestr(f"{spin}/metadata.json", json.dumps(metadata, indent=2))
-            archive.writestr(f"{spin}/localization.log", result.log)
-            table = io.StringIO()
-            writer = csv.writer(table)
-            writer.writerow(["R", "orbital_i_1based", "orbital_j_1based", "real_eV", "imag_eV", "simplified_real_eV", "simplified_imag_eV"])
-            for R, block, simple in zip(result.translations, result.hoppings, simplified_hops):
-                for i, j in np.ndindex(block.shape):
-                    writer.writerow([int(R), i + 1, j + 1, block[i, j].real, block[i, j].imag,
-                                     simple[i, j].real, simple[i, j].imag])
-            archive.writestr(f"{spin}/hoppings.csv", table.getvalue())
-    return output.getvalue()
+from .wannier_io import export_results
 
 
 def wannier_display_data(result, positions, cell, axis, visible_cells, orbital, percent):
@@ -132,8 +85,10 @@ def plot_wannier_orbitals(result, positions, cell, axis, visible_cells=2,
 
 
 class WannierPanel(ipw.VBox):
-    def __init__(self, get_solution):
+    def __init__(self, get_solution, review_native=None):
         self.get_solution = get_solution
+        self.review_native = review_native
+        self._native_result = False
         self.results = {}
         self.simplified = {}
         self.source = None
@@ -205,6 +160,8 @@ class WannierPanel(ipw.VBox):
             self.download, tabs,
         ])
         super().__init__(children=[controls])
+        if review_native is not None:
+            self.run.description = "Review Wannier job"
         self.run.on_click(self._on_run)
         for control in (self.n_wannier, self.energy_min, self.energy_max, self.nk,
                         self.max_iter, self.tolerance, self.gradient, self.step_size, self.disentangle, self.use_frozen,
@@ -221,6 +178,43 @@ class WannierPanel(ipw.VBox):
         self.orbital.observe(self._draw_network, names="value")
         self.hop_cutoff.observe(self._cutoff_changed, names="value")
         self._sync_controls()
+
+    def settings(self, energy_reference):
+        offset, label = energy_reference
+        return {"n_wannier": self.n_wannier.value, "window": [self.energy_min.value, self.energy_max.value],
+                "nk": self.nk.value, "max_iter": self.max_iter.value, "tolerance": self.tolerance.value,
+                "gradient_threshold": self.gradient.value, "step_size": self.step_size.value,
+                "disentangle": self.disentangle.value,
+                "frozen_window": [self.frozen_min.value, self.frozen_max.value] if self.disentangle.value and self.use_frozen.value else None,
+                "cutoff_ev": self.hop_cutoff.value, "energy_offset_ev": offset, "energy_label": label}
+
+    def load_native(self, source, results, simplified, content, settings):
+        self._changing = True
+        try:
+            self._native_result = True
+            for name, key in [("n_wannier", "n_wannier"), ("nk", "nk"), ("max_iter", "max_iter"),
+                              ("tolerance", "tolerance"), ("gradient", "gradient_threshold"), ("step_size", "step_size"),
+                              ("disentangle", "disentangle"), ("hop_cutoff", "cutoff_ev")]:
+                getattr(self, name).value = settings[key]
+            self.energy_min.value, self.energy_max.value = settings["window"]
+            self.use_frozen.value = settings["frozen_window"] is not None
+            if settings["frozen_window"] is not None:
+                self.frozen_min.value, self.frozen_max.value = settings["frozen_window"]
+            self.results, self.simplified, self.source = results, simplified, source
+            spins = list(results)
+            self.spin.options = [(s.capitalize(), s) for s in spins]
+            self.spin.value, self.spin.disabled = spins[0], False
+            self.orbital.options = [(f"Wannier {i + 1}", i) for i in range(settings["n_wannier"])]
+            self.orbital.value = 0
+            self.orbital_view.options = [("All orbitals", -1)] + list(self.orbital.options)
+            self.orbital_view.value = -1
+            self.export_content = content
+            encoded = base64.b64encode(content).decode("ascii")
+            self.download.value = f'<a download="wannier-model.zip" href="data:application/zip;base64,{encoded}">Download full and simplified models, orbitals and validation (.zip)</a>'
+        finally:
+            self._changing = False
+        self._sync_controls()
+        self._draw_all()
 
     def _overlay_changed(self, *_):
         self.orbital.disabled = not self.overlay.value
@@ -245,10 +239,15 @@ class WannierPanel(ipw.VBox):
             output.clear_output()
 
     def _settings_changed(self, _):
+        if self._changing:
+            return
         self._sync_controls()
         self.invalidate()
 
     def _on_run(self, _):
+        if self.review_native is not None:
+            self.review_native()
+            return
         self.invalidate()
         self.run.disabled = True
         try:
@@ -312,6 +311,12 @@ class WannierPanel(ipw.VBox):
             self.run.disabled = not self.available
 
     def _cutoff_changed(self, *_):
+        if self._changing:
+            return
+        if self._native_result:
+            self.invalidate()
+            self.status.value = "Simplification settings changed; review and submit a Wannier job on the selected Code. The saved Hubbard SCF is reused."
+            return
         if not self.results:
             return
         try:

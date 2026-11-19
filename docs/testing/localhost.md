@@ -3,7 +3,8 @@
 Use the maintained `nanotech-empa/aiidalab-tb` app, not the older similarly named
 MFH app. This guide tests the real browser controls and scientific outputs. It
 does not authorize starting before the unified campaign's readiness report and
-user start. XPS, native ab-initio calculations and remote hardware are excluded.
+user start. XPS and native ab-initio calculations are excluded. For the same native worker
+on a remote computer, follow [the paired local/remote guide](tigu.md).
 
 The maintainer supplies the exact app main commit, dependency versions and
 actual import/source manifest, plus a passing installation preflight. Record
@@ -25,14 +26,15 @@ selector's file-upload control. Each contains two carbon pz sites separated by
 cell/PBC after upload and after changing **Periodic cell vectors**. No CP2K
 Poisson/isolated-cell setting applies to this model app.
 
-These two-orbital cases run inside the app process, not as AiiDA native jobs.
-Use one calculation at a time. Allow at most two minutes per SCF/localization
-stage, 200 Hubbard steps and 200 Wannier iterations, with an initial 1 GiB
-observed-memory budget and 100 MiB export/storage allowance. No hard CPU/memory
-allocation control was identified: record actual observations instead of
-claiming an enforced MPI/thread budget. Do not expand to large ribbons to fill
-idle time or launch terminal benchmarks. A timeout/nonconvergence is evidence,
-not permission to raise the budget automatically.
+Model and Hubbard SCF calculations run as native AiiDA jobs on the selected
+`pythtb@localhost` Code. Use one process × one CPU thread, 1024 MiB and 600 s
+for these tiny tests, one calculation at a time. Select the Code/resources,
+**Review calculation**, **Submit once**, then **Open / refresh result**.
+Plots use saved results. Selected orbitals use **Review orbital job** followed
+by the same submission/reopen path, reusing the stored model without SCF.
+Wannier localization uses the same selected Code and Review → Submit → Open
+route, with the saved model as input and no repeated SCF. Record actual native/observed resource
+information; a timeout or nonconvergence does not authorize an automatic retry.
 
 Every case records inputs, control states, expected/observed results, evidence,
 reopening limits and an independent maintainer check. PASS requires observation;
@@ -56,11 +58,13 @@ Missing app/dependency/structure importer is BLOCKED, not a plotting failure.
 
 ## TB01 — Finite noninteracting levels, orbitals and neighbor inspection
 
-1. Restore the finite fixture, t=`-2.7`, U empty, and click **Calculate & show
-   levels** once (the button says **bands** for a periodic model). In **Levels**, select the displayed energy reference explicitly
+1. Restore the finite fixture, t=`-2.7`, U empty, then review and submit one
+   native model job and open its saved result. In **Levels**, click **Plot levels**,
+   select the displayed energy reference explicitly
    and record it. For the unshifted/midgap reference expect levels
    **−2.7,+2.7 eV**, gap **5.4 eV**, tolerance 1e-8 eV.
-2. Open **Orbitals & spin**. Plot level indices 0 and 1 at the finite system.
+2. Open **Orbitals & spin**. For level indices 0 and 1, review/submit an orbital
+   job from the saved model, open it, then click **Plot orbital**.
    Each normalized eigenstate has equal weights 1/2 on both carbon sites;
    bonding/antibonding have equal/opposite relative signs. A global sign change
    is immaterial. Signed amplitude must be labelled and selectable here.
@@ -70,8 +74,9 @@ Missing app/dependency/structure importer is BLOCKED, not a plotting failure.
 4. Open **Neighbors → Plot neighbors**. The finite first shell is the single
    1.42 Å C–C bond. Hide/show its shell and verify only the drawing changes.
    Change shell tolerance, restore it, and recheck the actual bond assignments.
-5. Replot unchanged inputs and compare numbers. This app has no native-job
-   submission: do not manufacture an AiiDA UUID or a duplicate-job PASS.
+5. Replot unchanged inputs and compare numbers without creating a job. With
+   Recompute off, review/submit the identical model request and require the same
+   saved UUID, not another native calculation. Record the actual reuse message.
 
 Independent audit: inspect the two-site Hermitian hopping matrix and normalized
 vectors, energy convention and plotted identities. Native termination or image
@@ -83,7 +88,7 @@ exports with the report; do not claim a nonexistent figure-download control.
 1. Upload the chain fixture. Set a-only periodicity, t=`-2.7`, U empty,
    **Band path** (`k path`) = `G X G`, **Number of k points** = 41.
    Record the corresponding **Mean spacing Δk (Å⁻¹)** and the actual path nodes.
-2. Calculate once. For reduced k along a expect
+2. Review/submit one native model job and open its result. For reduced k along a expect
    `E±(k)=±5.4 |cos(πk)| eV`: Γ=±5.4 eV and X=0 eV (tolerance 1e-8 eV).
    Check both Γ endpoints and the X crossing, with the selected energy zero.
 3. Change point count, observe the coupled mean-spacing control, then change
@@ -104,7 +109,7 @@ phase/dimensionality labels. A visually smooth line without these checks fails.
 1. Use the finite fixture, t=`-2.7`, U=`8`, **Occupation threshold Δn** = 1e-6,
    **Maximum SCF steps** = 200. Inspect **Occupations and solver conventions**.
    Record the app's initialization/filling and particle-hole/energy conventions.
-2. Calculate once. Require the progress/result to state whether the actual
+2. Review/submit one native model job and open its result. Require the progress/result to state whether the actual
    maximum mixed site/spin occupation change meets the threshold. Check two
    electrons total, one electron per site for the symmetric solution, equal and
    opposite site magnetizations, and zero total spin polarization.
@@ -132,7 +137,8 @@ scientific checks. Record unsupported diagnostics as unvalidated, not zero.
    **Max iterations = 200**, spread threshold 1e-8, gradient threshold 1e-2,
    step size 1. Keep disentanglement/frozen window OFF. Verify that the selected
    complete two-band subspace exists throughout the full BZ mesh.
-3. Click **Find Wannier orbitals** once. Inspect actual spread AND gradient
+3. Click **Review Wannier job**, check the Code/resources and saved parent UUID,
+   then **Submit once** and **Open / refresh result**. Inspect actual spread AND gradient
    convergence, iterations/logs, centers, coefficients and hopping matrices.
    Accurate band reconstruction alone does not establish localization convergence.
 4. In **Band validation**, compare the original and full Wannier bands at the
@@ -165,13 +171,12 @@ reviewed new version explicitly supplies them.
 
 ## TB05 — Reopening and honest persistence limits
 
-The current app does not expose AiiDA Save/Search/reload of a TB calculation.
-Do not mark durable AiiDA-result reopening PASS. Preserve the fixture, complete
-control values, observed source fingerprint and model ZIP. In a fresh app,
-reimport the same fixture and reconstruct the small model through the GUI,
-comparing levels/bands with the saved report. Label this reproducibility, not
-reopening a stored calculation. Independent ZIP readback is export validation;
-claim GUI ZIP reimport only if a real control is present and tested.
+In a fresh app, enter the exact model/orbital/Wannier UUID in **Result UUID**
+and click **Open / refresh result**. Inspect the restored inputs, saved plots,
+convergence and any available ZIP. Reopening must not create a new calculation
+or repeat SCF/localization. Re-review an identical request with Recompute off:
+**Submit once** must reopen the existing UUID, without another native job.
+Independent ZIP readback validates export contents; it is not GUI ZIP reimport.
 
 After every completed case, record the result and how to reproduce/reopen the
 available evidence, then close its Chrome AiiDAlab tabs. Keep active/unfinished

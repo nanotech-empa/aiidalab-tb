@@ -10,6 +10,7 @@ import numpy as np
 import traitlets as tl
 from IPython.display import Markdown, clear_output, display
 
+from .numerics import get_state_vector, spin_resolved_bands
 from .model import (
     NanoGrapheneTB,
     build_reduced_path,
@@ -23,6 +24,7 @@ from .model import (
 )
 from .neighbors import SHELL_COLORS, neighbor_summary, plot_neighbors
 from .wannier_widgets import WannierPanel
+from .remote_widgets import RemotePanel
 from .visualization import (
     CARBON_MARKER_AREA,
     DEFAULT_CIRCLE_SCALE,
@@ -277,7 +279,6 @@ class TightBindingApp(ipw.VBox):
         self.btn_orbital = ipw.Button(description="Plot orbital")
         self.btn_neighbors = ipw.Button(description="Plot neighbors")
         self.btn_calculate = ipw.Button(description="Calculate & show bands", button_style="primary", icon="play")
-        self.btn_calculate.on_click(self._on_plot_bands)
         for button in (self.btn_bands, self.btn_orbital, self.btn_spin, self.btn_neighbors):
             button.button_style = "primary"
             button.layout.width = "190px"
@@ -321,13 +322,22 @@ class TightBindingApp(ipw.VBox):
             "last_k_labels": None,
         }
 
-        self.wannier_panel = WannierPanel(self._wannier_inputs)
+        self.wannier_panel = WannierPanel(self._wannier_inputs, review_native=self._review_wannier)
         self._circle_size_link = tl.link((self.circle_size, "value"), (self.wannier_panel.circle_size, "value"))
         self.wannier_section = ipw.Accordion(children=[self.wannier_panel], selected_index=None)
         self.wannier_section.set_title(0, "Wannier post-processing — plot bands first")
         from .openbis import OpenbisExportPanel
 
         self.openbis_export = OpenbisExportPanel(self)
+        self.remote = RemotePanel(self._remote_request, self._load_remote_result)
+        self.btn_calculate = self.remote.review
+        self.btn_review_orbital = ipw.Button(description="Review orbital job", button_style="primary")
+        self.btn_review_orbital.on_click(self._review_orbital)
+        self.band_index.observe(self.remote.invalidate, names="value")
+        self.k_index.observe(self.remote.invalidate, names="value")
+        for name in ("n_wannier", "energy_min", "energy_max", "nk", "max_iter", "tolerance",
+                     "gradient", "step_size", "disentangle", "use_frozen", "frozen_min", "frozen_max", "hop_cutoff"):
+            getattr(self.wannier_panel, name).observe(self.remote.invalidate, names="value")
         self._build_control_tabs()
         super().__init__(
             children=[
@@ -423,7 +433,7 @@ class TightBindingApp(ipw.VBox):
         )
         self.model_tab = ipw.VBox([
             control_grid(self.hamiltonian_controls, self.scf_controls, minimum=320),
-            self.sampling_controls, self.btn_calculate,
+            self.sampling_controls, self.remote,
         ], layout=ipw.Layout(grid_gap="14px", padding="14px"))
 
         for control in (self.plot_width, self.plot_height):
@@ -439,7 +449,7 @@ class TightBindingApp(ipw.VBox):
                          control_field(self.energy_reference, "Energy reference"),
                          control_field(self.band_spin, "Spin channels"), minimum=220),
             ipw.HTML("<small>Path, sampling and Hubbard settings are in Model &amp; SCF. "
-                     "Plot bands also calculates a new solution when those settings change.</small>"),
+                     "Plots use the saved calculation. Changed model settings require a reviewed new job.</small>"),
             self.band_plot_toolbar, self.scf_progress_panel, self.plot_out,
         ], layout=ipw.Layout(grid_gap="12px", padding="14px"))
 
@@ -448,7 +458,8 @@ class TightBindingApp(ipw.VBox):
             control_grid(ipw.VBox([control_field(self.band_index, "Band / level index"), self.frontier_info]),
                          control_field(self.k_index, "k-point index"),
                          control_field(self.orbital_weight, "Orbital isovalue (%)")),
-            self.signed, self.btn_orbital,
+            self.signed, ipw.HBox([self.btn_review_orbital, self.btn_orbital], layout=ipw.Layout(flex_flow="row wrap")),
+            ipw.HTML("<small>Orbital evaluation runs on the selected Code using the saved model; it does not repeat Hubbard SCF.</small>"),
         )
         self.spin_controls = control_section(
             "Spin density",
@@ -523,13 +534,16 @@ class TightBindingApp(ipw.VBox):
         for checkbox in self.neighbor_shell_checkboxes.values():
             checkbox.disabled = atoms is None
         self.btn_calculate.disabled = atoms is None or dim > 1
-        self.btn_calculate.description = "Calculate & show levels" if finite else "Calculate & show bands"
+        self.btn_calculate.description = "Review calculation"
         self.mfh_tabs.set_title(1, "Levels" if finite else "Bands")
         self.btn_bands.disabled = dim > 1
         self.btn_orbital.disabled = dim > 1
         self._update_spin_button()
 
     def _on_structure_change(self, change):
+        if not getattr(self, "_loading_saved_result", False):
+            self._state.pop("saved_source_uuid", None)
+            self._state.pop("saved_geometry_digest", None)
         atoms = change["new"]
         self._syncing_pbc = True
         try:
@@ -624,6 +638,10 @@ class TightBindingApp(ipw.VBox):
             self._syncing_k_sampling = False
 
     def _reset_solution(self, clear_plot=False):
+        if hasattr(self, "remote"):
+            self.remote.invalidate()
+        self._state.pop("remote_result", None)
+        self._state.pop("model_job_uuid", None)
         self.scf_progress_panel.layout.display = "none"
         self.scf_progress.value = 0
         self.scf_progress.description = "SCF 0%"
@@ -804,44 +822,109 @@ class TightBindingApp(ipw.VBox):
         if signature == self._state["signature"] and self._state["tb"] is not None:
             return self._state["tb"], self._state["model"], self._state["mf"]
 
-        tb = self._build_tb()
+        raise ValueError("Review and submit a PythTB calculation, then Open its saved result. Plotting never starts a local solver.")
 
-        U = self._current_u()
-        if U is None:
-            model = tb.build_model(spinful=False)
-            mf = None
-        else:
-            self._start_scf_progress()
+    def _remote_request(self):
+        from .remote_worker import PROTOCOL, engine_identity
+        atoms = self._current_atoms()
+        if atoms is None:
+            raise ValueError("Upload or select a structure first.")
+        if len(periodic_dirs(atoms)) > 1:
+            raise ValueError("This app's band path supports finite and 1D periodic models.")
+        if self._sampling_error:
+            raise ValueError(self._sampling_error)
+        if self._current_u() is not None:
+            validate_scf_tolerance(self.scf_tol.value)
+        request = {
+            "protocol": PROTOCOL, "engine_sha256": engine_identity(),
+            "atoms": {"numbers": atoms.numbers.tolist(), "positions": atoms.positions.tolist(),
+                      "cell": atoms.cell.array.tolist(), "pbc": atoms.pbc.tolist()},
+            "hoppings": parse_hoppings(self.t_text.value), "shell_tol": float(self.shell_tol.value),
+            "distance_tol": float(self.dist_tol.value), "U": self._current_u(),
+            "scf_tol": float(self.scf_tol.value), "scf_max_iter": int(self.scf_max_iter.value),
+            "n_kpts": int(self.n_kpts.value), "k_path": self.k_path.value,
+        }
+        node = getattr(self.structure_selector, "structure_node", None)
+        if node is not None and node.is_stored:
+            request["source_structure_uuid"] = str(node.uuid)
+        elif (self._state.get("saved_source_uuid")
+              and self._state.get("saved_geometry_digest") == structure_digest(atoms)):
+            request["source_structure_uuid"] = self._state["saved_source_uuid"]
+        return request
+
+    def _load_remote_result(self, request, result):
+        source = request.get("base_request", request)
+        opened_uuid = self.remote.opened_uuid
+        model_uuid = request.get("reference_uuid", opened_uuid)
+        # Restore actual stored inputs in a fresh page; no scientific node writes.
+        from ase import Atoms
+        data = source["atoms"]
+        restored = Atoms(numbers=data["numbers"], positions=data["positions"],
+                         cell=data["cell"], pbc=data["pbc"])
+        current = self._current_atoms()
+        if current is None or structure_digest(current) != structure_digest(restored):
+            self._loading_saved_result = True
             try:
-                if tb.periodic:
-                    mf = solve_hubbard_mean_field_periodic(
-                        tb,
-                        U=U,
-                        nk1=int(self.n_kpts.value),
-                        filling="half",
-                        tol=float(self.scf_tol.value),
-                        max_iter=int(self.scf_max_iter.value),
-                        progress_callback=self._on_scf_progress,
-                    )
-                else:
-                    mf = tb.solve_hubbard_mean_field(
-                        U=U, filling="half", tol=float(self.scf_tol.value),
-                        max_iter=int(self.scf_max_iter.value),
-                        progress_callback=self._on_scf_progress,
-                    )
-            except (Exception, KeyboardInterrupt):
-                self._show_scf_progress(self.scf_progress.value, self._scf_progress_residual,
-                                        "SCF interrupted", "danger")
-                raise
-            self._show_scf_progress(
-                mf.n_iter, mf.density_change,
-                "Converged" if mf.converged else "Not converged — iteration limit reached",
-                "success" if mf.converged else "warning",
-            )
-            model = tb.build_model(spinful=True, n_up=mf.n_up, n_dn=mf.n_dn, U=U)
+                self.structure_selector.structure = restored
+            finally:
+                self._loading_saved_result = False
+        for checkbox, value in zip(self.pbc_checkboxes, data["pbc"]):
+            checkbox.value = value
+        self.t_text.value = ", ".join(str(value) for value in source["hoppings"])
+        self.u_text.value = "" if source["U"] is None else str(source["U"])
+        self.shell_tol.value = source["shell_tol"]
+        self.dist_tol.value = source["distance_tol"]
+        self.scf_tol.value = source["scf_tol"]
+        self.scf_max_iter.value = source["scf_max_iter"]
+        self.k_path.value = source["k_path"]
+        self.n_kpts.value = source["n_kpts"]
+        if request.get("operation") == "wannier":
+            self.energy_reference.value = "raw" if request["wannier_settings"]["energy_offset_ev"] == 0 else "neutral"
+        summary, arrays, tb, model, mf = result
+        self._state.update(signature=self._make_signature(), tb=tb, model=model, mf=mf,
+                           remote_result=(summary, arrays), model_job_uuid=model_uuid,
+                           native_result_uuid=opened_uuid,
+                           saved_source_uuid=source.get("source_structure_uuid"),
+                           saved_geometry_digest=structure_digest(self._current_atoms()))
+        if mf is not None:
+            self.scf_progress.max = int(self.scf_max_iter.value)
+            self._scf_progress_tolerance = float(self.scf_tol.value)
+            self.scf_progress_panel.layout.display = ""
+            self._show_scf_progress(mf.n_iter, mf.density_change,
+                                    "Converged" if mf.converged else "Not converged — iteration limit reached",
+                                    "success" if mf.converged else "warning")
+        self._on_plot_bands(None)
+        if request.get("operation") == "orbital":
+            self.band_index.value = request["band_index"]
+            self.k_index.value = request["k_index"]
+            self._on_plot_orbital(None)
+        elif request.get("operation") == "wannier":
+            from .remote_wannier import restore_wannier
+            restored = restore_wannier(summary, arrays, tb)
+            self.wannier_panel.load_native(*restored, settings=request["wannier_settings"])
+            self.wannier_section.selected_index = 0
 
-        self._state.update({"signature": signature, "tb": tb, "model": model, "mf": mf})
-        return tb, model, mf
+    def _review_wannier(self):
+        from .remote_services import wannier_request
+        self.mfh_tabs.selected_index = 0
+        def request():
+            _tb, _model, mf = self._ensure_solution()
+            if mf is not None and not mf.converged:
+                raise ValueError("Converge the saved Hubbard model before Wannierization.")
+            return wannier_request(self._state["model_job_uuid"], self.wannier_panel.settings(self._display_energy_reference()))
+        self.remote.review_from(request, "Wannier localization and validation")
+
+    def _orbital_request(self):
+        from .remote_services import orbital_request
+        self._ensure_solution()
+        source = self._state.get("model_job_uuid")
+        if not source:
+            raise ValueError("Open a saved model calculation before reviewing an orbital.")
+        return orbital_request(source, int(self.band_index.value), int(self.k_index.value))
+
+    def _review_orbital(self, _):
+        self.mfh_tabs.selected_index = 0
+        self.remote.review_from(self._orbital_request, "Selected orbital")
 
     def _band_plot_settings(self):
         energy_limits = (self.energy_min.value, self.energy_max.value)
@@ -893,6 +976,21 @@ class TightBindingApp(ipw.VBox):
         return offset, label
 
     def _band_channels(self, model, k_vec, offset):
+        remote = self._state.get("remote_result")
+        if remote is not None:
+            arrays = remote[1]
+            if not model.spinful:
+                energies = arrays["band_energies"].copy()
+                self._state["export_bands"] = {"energies_tb": energies}
+                return [("TB", energies - offset, "black", "-")]
+            up, down = arrays["energies_up"].copy(), arrays["energies_down"].copy()
+            self._state["export_bands"] = {"energies_up": up, "energies_down": down}
+            channels = []
+            if self.band_spin.value in {"both", "up"}:
+                channels.append(("Spin up", up - offset, "tab:red", "-"))
+            if self.band_spin.value in {"both", "down"}:
+                channels.append(("Spin down", down - offset, "tab:blue", "--"))
+            return channels
         if not model.spinful:
             energies = np.asarray(model.solve_ham(**({"k_pts": k_vec} if k_vec is not None else {})))
             self._state["export_bands"] = {"energies_tb": energies.copy()}
@@ -1020,12 +1118,11 @@ class TightBindingApp(ipw.VBox):
                     ik = int(self.k_index.value)
                     k_vec = np.atleast_1d(np.array(k_path[ik], dtype=float))
 
-                evals, psi = get_state_vector(
-                    model=model,
-                    band_index=int(self.band_index.value),
-                    k_vec=k_vec,
-                    spinful=spinful,
-                )
+                saved = self._state.get("remote_result")
+                selection = {"band_index": int(self.band_index.value), "k_index": ik if ik is not None else 0}
+                if not saved or saved[0].get("orbital_selection") != selection:
+                    raise ValueError("Review and submit the selected orbital job, then Open its result. No diagonalization runs in the notebook.")
+                evals, psi = saved[1]["orbital_eigenvalues"], saved[1]["orbital_vector"]
                 key = f"orbital_b{int(self.band_index.value)}_k{ik if ik is not None else 0}"
                 self._state.setdefault("export_orbitals", {})[key] = psi.copy()
                 plot_orbital(
@@ -1083,14 +1180,6 @@ class TightBindingApp(ipw.VBox):
                 display(Markdown("**WARNING: Hubbard self-consistency has not converged. The following plot is provisional.**"))
 
 
-def spin_resolved_bands(model, k_vec=None):
-    """Diagonalize collinear spin blocks explicitly, including at degeneracies."""
-    h = np.asarray(model.hamiltonian(**({"k_pts": k_vec} if k_vec is not None else {})))
-    if not model.spinful:
-        raise ValueError("Spin-resolved bands require a spinful model.")
-    if np.max(np.abs(h[..., :, 0, :, 1])) > 1e-12:
-        raise ValueError("Spin mixing is present; separate up/down bands are not defined.")
-    return np.linalg.eigvalsh(h[..., :, 0, :, 0]), np.linalg.eigvalsh(h[..., :, 1, :, 1])
 
 
 def bands_k_by_band(bands, n_kpts):
@@ -1104,30 +1193,6 @@ def bands_k_by_band(bands, n_kpts):
     raise RuntimeError(f"Unexpected bands shape: {bands.shape}")
 
 
-def get_state_vector(model, band_index: int, k_vec: Optional[np.ndarray], spinful: bool):
-    if k_vec is None:
-        evals, evecs = model.solve_ham(
-            return_eigvecs=True,
-            flatten_spin_axis=not spinful,
-        )
-    else:
-        evals, evecs = model.solve_ham(
-            k_pts=[k_vec],
-            return_eigvecs=True,
-            flatten_spin_axis=not spinful,
-        )
-    evals = np.array(evals)
-    evecs = np.array(evecs)
-    if k_vec is not None:
-        if evals.ndim > 1:
-            evals = evals[0]
-        if evecs.ndim > (3 if spinful else 2):
-            evecs = evecs[0]
-
-    nstates = len(evals)
-    if band_index < 0 or band_index >= nstates:
-        raise ValueError(f"Band index must be between 0 and {nstates - 1}.")
-    return evals, np.array(evecs[band_index])
 
 
 def periodic_dirs(atoms):
