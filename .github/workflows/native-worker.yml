@@ -20,3 +20,14 @@ jobs:
       - run: python -m pytest -q tests/test_model.py tests/test_neighbors.py tests/test_remote_worker.py tests/test_remote_calculation.py tests/test_unified_execution.py tests/test_widgets.py
       - name: Build the independent compute worker
         run: python -m pip wheel --no-deps --wheel-dir dist ./worker
+      - name: Exercise the installed compute worker outside the app checkout
+        run: |
+          python -m venv --system-site-packages "$RUNNER_TEMP/worker-env"
+          worker_python="$RUNNER_TEMP/worker-env/bin/python"
+          "$worker_python" -m pip install --no-deps dist/empa_pythtb_worker-*.whl
+          mkdir "$RUNNER_TEMP/worker-tests"
+          cp tests/test_remote_worker.py tests/test_remote_wannier.py "$RUNNER_TEMP/worker-tests"
+          cd "$RUNNER_TEMP/worker-tests"
+          "$worker_python" -I -c "import sys; from pathlib import Path; from aiidalab_tb import native_driver; assert Path(native_driver.__file__).is_relative_to(sys.prefix)"
+          "$RUNNER_TEMP/worker-env/bin/empa-tb-worker" --manifest
+          "$worker_python" -I -m pytest -q test_remote_worker.py test_remote_wannier.py::test_native_wannier_preserves_mean_field_and_restores_without_solving

@@ -7,45 +7,10 @@ TEXT_STRUCTURE_SUFFIXES = (".xyz", ".extxyz", ".cif", ".pdb", ".mol", ".sdf", ".
 
 
 def search_structures(query="", limit=20, offset=0):
-    """Read bounded structure metadata, without returning or retaining ORM nodes."""
-    from aiida import orm
-    from aiidalab_ai_assistant.operations import profile_name
+    """Use the shared search when a chat session calls this tool."""
+    from aiidalab_ai_assistant.structures import search_structures as shared_search
 
-    profile = profile_name()
-    filters = {}
-    if query:
-        filters["or"] = [
-            {"label": {"ilike": f"%{query}%"}},
-            {"description": {"ilike": f"%{query}%"}},
-        ]
-    qb = orm.QueryBuilder().append(
-        (orm.StructureData, orm.CifData),
-        filters=filters,
-        tag="s",
-        project=["uuid", "id", "label", "node_type", "ctime"],
-    )
-    total = qb.count()
-    rows = (
-        qb.order_by({"s": {"ctime": "desc", "id": "desc"}})
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
-    return {
-        "profile": profile,
-        "total": total,
-        "items": [
-            dict(
-                zip(
-                    ("uuid", "pk", "label", "node_type", "created"),
-                    [*row[:-1], row[-1].isoformat()],
-                    strict=True,
-                )
-            )
-            for row in rows
-        ],
-        "next_offset": offset + len(rows) if offset + len(rows) < total else None,
-    }
+    return shared_search(query=query, limit=limit, offset=offset)
 
 
 def make_adapter(app):
