@@ -335,6 +335,7 @@ class TightBindingApp(ipw.VBox):
         self.btn_review_orbital.on_click(self._review_orbital)
         self.band_index.observe(self.remote.invalidate, names="value")
         self.k_index.observe(self.remote.invalidate, names="value")
+        self.k_index.observe(self._update_signed_control, names="value")
         for name in ("n_wannier", "energy_min", "energy_max", "nk", "max_iter", "tolerance",
                      "gradient", "step_size", "disentangle", "use_frozen", "frozen_min", "frozen_max", "hop_cutoff"):
             getattr(self.wannier_panel, name).observe(self.remote.invalidate, names="value")
@@ -512,6 +513,17 @@ class TightBindingApp(ipw.VBox):
             if hubbard else ""
         )
 
+    def _update_signed_control(self, _=None):
+        atoms = self._current_atoms()
+        path = self._state["last_k_vec"]
+        index = self.k_index.value
+        dimensions = len(periodic_dirs(atoms)) if atoms is not None else None
+        at_gamma = (dimensions == 1 and path is not None and index < len(path)
+                    and np.linalg.norm(path[index]) < 1e-12)
+        self.signed.disabled = dimensions != 0 and not at_gamma
+        if self.signed.disabled:
+            self.signed.value = False
+
     def _apply_dimensionality_state(self, atoms):
         dim = len(periodic_dirs(atoms)) if atoms is not None else 0
         finite = dim == 0
@@ -537,6 +549,7 @@ class TightBindingApp(ipw.VBox):
         self.btn_calculate.description = "Review calculation"
         self.mfh_tabs.set_title(1, "Levels" if finite else "Bands")
         self.btn_bands.disabled = dim > 1
+        self._update_signed_control()
         self.btn_orbital.disabled = dim > 1
         self._update_spin_button()
 
@@ -666,6 +679,7 @@ class TightBindingApp(ipw.VBox):
         )
         self.k_index.max = 0
         self.k_index.value = 0
+        self._update_signed_control()
         if clear_plot:
             self.plot_out.clear_output()
             self.real_space_out.clear_output()
@@ -1057,6 +1071,7 @@ class TightBindingApp(ipw.VBox):
                 )
                 self._update_wannier_availability()
                 self.k_index.max = max(0, len(k_vec) - 1)
+                self._update_signed_control()
                 self.k_index.value = min(self.k_index.value, self.k_index.max)
 
                 plt.figure(figsize=figsize)
