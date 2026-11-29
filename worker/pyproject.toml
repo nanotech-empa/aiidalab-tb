@@ -14,5 +14,14 @@ dependencies = ["numpy", "scipy", "ase>=3.24", "pythtb>=2.0"]
 empa-tb-worker = "aiidalab_tb.native_driver:main"
 
 [tool.setuptools]
-packages = ["aiidalab_tb"]
+py-modules = [
+    "aiidalab_tb.__init__",
+    "aiidalab_tb.model",
+    "aiidalab_tb.numerics",
+    "aiidalab_tb.native_driver",
+    "aiidalab_tb.remote_worker",
+    "aiidalab_tb.remote_wannier",
+    "aiidalab_tb.wannier",
+    "aiidalab_tb.wannier_io",
+]
 package-dir = {aiidalab_tb = "../aiidalab_tb"}
