@@ -89,3 +89,39 @@ def test_native_pythtb_band_index_disentanglement_returns_fixed_dimension():
     assert result.coefficients.shape == (11, 1, 2)
     assert result.metrics["norm_error"] < 1e-10
     assert result.metrics["orthonormality_error"] < 1e-10
+
+
+def test_restored_model_cutoff_updates_local_export_without_relocalizing(valence, monkeypatch):
+    from aiidalab_tb.wannier_widgets import WannierPanel
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Cutoff changes should only simplify an existing Wannier model")
+
+    panel = WannierPanel(unexpected, review_native=unexpected)
+    monkeypatch.setattr("aiidalab_tb.wannier_widgets.wannierize", unexpected)
+    monkeypatch.setattr(panel, "_draw_all", lambda: None)
+    source = {"atom_positions": [[0, 0, 0], [1.2, 0, 0]], "cell": np.diag([3, 10, 10]).tolist(),
+              "periodic_axis": 0, "carbon_input_indices": [0, 1], "energy_reference": "raw"}
+    settings = dict(n_wannier=1, nk=21, max_iter=1000, tolerance=1e-8, gradient_threshold=.01,
+                    step_size=1., disentangle=False, cutoff_ev=0., window=valence.window, frozen_window=None)
+    results = {"spinless": valence}
+    full = valence.hoppings.copy()
+    archive = export_results(results, source, 0.)
+    try:
+        panel.load_native(source, results, {"spinless": simplify_wannier_model(valence, 0.)}, archive, settings)
+        for cutoff in (10., 0.):
+            panel.hop_cutoff.value = cutoff
+            assert panel.results["spinless"] is valence
+            with zipfile.ZipFile(io.BytesIO(panel.export_content)) as z:
+                data = np.load(io.BytesIO(z.read("spinless/model.npz")))
+                np.testing.assert_array_equal(data["H_R"], full)
+                np.testing.assert_array_equal(data["H_R_simplified"], panel.simplified["spinless"][1])
+                assert json.loads(z.read("spinless/metadata.json"))["hopping_cutoff_eV"] == cutoff
+        panel.hop_cutoff.value = -1.
+        assert not panel.download.value and panel.export_content is None
+        panel.hop_cutoff.value = 0.
+        assert panel.export_content and not panel.status.value
+        panel.energy_min.value -= .1
+        assert not panel.results and not panel.download.value and panel.export_content is None
+    finally:
+        panel.close()

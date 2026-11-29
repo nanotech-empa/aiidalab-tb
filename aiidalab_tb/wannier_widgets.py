@@ -84,7 +84,7 @@ class WannierPanel(ipw.VBox):
     def __init__(self, get_solution, review_native=None):
         self.get_solution = get_solution
         self.review_native = review_native
-        self._native_result = False
+        self.export_content = None
         self.results = {}
         self.simplified = {}
         self.source = None
@@ -187,7 +187,6 @@ class WannierPanel(ipw.VBox):
     def load_native(self, source, results, simplified, content, settings):
         self._changing = True
         try:
-            self._native_result = True
             for name, key in [("n_wannier", "n_wannier"), ("nk", "nk"), ("max_iter", "max_iter"),
                               ("tolerance", "tolerance"), ("gradient", "gradient_threshold"), ("step_size", "step_size"),
                               ("disentangle", "disentangle"), ("hop_cutoff", "cutoff_ev")]:
@@ -228,6 +227,7 @@ class WannierPanel(ipw.VBox):
         self.results = {}
         self.simplified = {}
         self.source = None
+        self.export_content = None
         self.download.value = ""
         self.status.value = ""
         self.spin.disabled = True
@@ -309,10 +309,6 @@ class WannierPanel(ipw.VBox):
     def _cutoff_changed(self, *_):
         if self._changing:
             return
-        if self._native_result:
-            self.invalidate()
-            self.status.value = "Simplification settings changed; review and submit a Wannier job on the selected Code. The saved Hubbard SCF is reused."
-            return
         if not self.results:
             return
         try:
@@ -322,9 +318,11 @@ class WannierPanel(ipw.VBox):
             self.export_content = content
             encoded = base64.b64encode(content).decode("ascii")
             self.download.value = f'<a download="wannier-model.zip" href="data:application/zip;base64,{encoded}">Download full and simplified models, orbitals and validation (.zip)</a>'
+            self.status.value = ""
             self._draw_all()
         except ValueError as exc:
             self.simplified = {}
+            self.export_content = None
             self.download.value = ""
             self.status.value = f"<span style='color:#b22222'>{escape(str(exc))}</span>"
             for output in (self.network_out, self.bands_out, self.hoppings_out):
