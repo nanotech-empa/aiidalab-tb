@@ -293,6 +293,27 @@ def test_reciprocal_spacing_default_uses_periodic_vector_length(make_app, axis):
     assert "0.3696" in app.sampling_info.value
 
 
+def test_signed_orbital_control_follows_the_loaded_k_point(make_app):
+    app = make_app(carbon_chain(pbc=(True, False, False)))
+    assert app.signed.disabled
+    app.n_kpts.value = 41
+    load_computed_result(app)
+    assert not app.signed.disabled
+    app.signed.value = True
+    app.k_index.value = 10
+    assert app.signed.disabled and not app.signed.value
+    app.k_index.value = 40
+    assert not app.signed.disabled
+    app.k_path.value = "X G X"
+    assert app.signed.disabled
+    load_computed_result(app)
+    assert app.k_index.value == 0 and app.signed.disabled
+    app.k_index.value = 20
+    assert not app.signed.disabled
+    app.pbc_checkboxes[0].value = False
+    assert not app.signed.disabled
+
+
 def test_spacing_and_count_update_in_both_directions(make_app):
     atoms = carbon_chain(pbc=(True, False, False))
     atoms.cell[0] = [17, 0, 0]
