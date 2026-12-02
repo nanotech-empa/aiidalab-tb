@@ -15,13 +15,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 902d3b00023f6d21a09c261cccc65bd72aaaff39
+          ref: 28b46a7907956c861e693ad4f8065726b66abe4f
           path: app
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
           repository: nanotech-empa/aiidalab-alps-files
-          ref: a2448c6ad31751810e4789a0773f4bbf80e9f6bd
+          ref: 7eb16a805c6cd2149162fa5da83736e0c26c8196
           path: catalog
           persist-credentials: false
       - uses: actions/setup-python@v7
@@ -35,7 +35,10 @@ jobs:
             x86_64) recipe=tigu/pythtb.json ;;
             *) exit 1 ;;
           esac
-          export PYTHONPATH="$GITHUB_WORKSPACE/app"
+          python -m pip install --no-deps --no-build-isolation ./app
+          unset PYTHONPATH
+          python -c "from importlib.util import find_spec; assert 'site-packages' in find_spec('aiidalab_tb').origin"
+          export GIT_ALLOW_PROTOCOL=file
           prefix="$RUNNER_TEMP/installed-worker"
           apply=(python catalog/scripts/apply-local-pythtb.py --execute --prefix "$prefix" --recipe "catalog/runtime-recipes/$recipe")
           "${apply[@]}" > "$RUNNER_TEMP/first.log" || { tail -c 4000 "$RUNNER_TEMP/first.log"; exit 1; }
