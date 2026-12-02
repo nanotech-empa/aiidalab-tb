@@ -1,0 +1,46 @@
+name: Setup native worker acceptance
+on:
+  push:
+    branches: [test/setup-native-worker-20261202]
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 902d3b00023f6d21a09c261cccc65bd72aaaff39
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: nanotech-empa/aiidalab-alps-files
+          ref: a2448c6ad31751810e4789a0773f4bbf80e9f6bd
+          path: catalog
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install setuptools wheel
+      - name: Apply the native Setup recipe and read the installed worker manifest
+        run: |
+          case "$(uname -m)" in
+            aarch64) recipe=pythtb-2.0.2-cp312-aarch64.json ;;
+            x86_64) recipe=tigu/pythtb.json ;;
+            *) exit 1 ;;
+          esac
+          export PYTHONPATH="$GITHUB_WORKSPACE/app"
+          prefix="$RUNNER_TEMP/installed-worker"
+          apply=(python catalog/scripts/apply-local-pythtb.py --execute --prefix "$prefix" --recipe "catalog/runtime-recipes/$recipe")
+          "${apply[@]}" > "$RUNNER_TEMP/first.log" || { tail -c 4000 "$RUNNER_TEMP/first.log"; exit 1; }
+          sha256sum "$prefix/empa-pythtb-runtime.json" > "$RUNNER_TEMP/receipt.sha256"
+          (cd "$RUNNER_TEMP" && env -u PYTHONPATH "$prefix/bin/empa-tb-worker" --manifest > manifest.json)
+          python -c "import json,sys; d=json.load(open(sys.argv[1])); assert set(d['capabilities'])=={'solve','orbital','wannier'} and d['pythtb_version']=='2.0.2'" "$RUNNER_TEMP/manifest.json"
+          "${apply[@]}" > "$RUNNER_TEMP/repeat.log"
+          sha256sum -c "$RUNNER_TEMP/receipt.sha256"
